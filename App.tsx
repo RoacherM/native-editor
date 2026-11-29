@@ -13,8 +13,18 @@ import {
 import { EditorWindow } from "./src/editor/EditorWindow";
 import { GalleryWindow } from "./src/screens/Gallery";
 import { SettingsWindow } from "./src/screens/Settings";
-import { activeWindow, askEachWindowThenQuit, editorWindows, nextWindowId, type AppShell } from "./src/windows";
+import {
+  activeWindow,
+  askEachWindowThenQuit,
+  batchArrivals,
+  editorWindows,
+  nextWindowId,
+  type AppShell,
+} from "./src/windows";
 import { launchFromHostParams, parseOpenLink } from "./src/workspace";
+
+/** How long after one opened file the next still belongs to its batch (Finder sends them one by one). */
+const OPEN_BATCH_MS = 120;
 
 /** The Settings window: one for the app, its title bar the app's own. */
 const SETTINGS_WINDOW_OPTIONS = {
@@ -62,7 +72,9 @@ function App(): JSX.Element {
     // Logout, restart and shutdown ask about unsaved tabs too.
     Application.setQuitRequestOptions({ system: true });
     Application.on("quitRequest", app.quit);
-    Application.on("openFiles", ({ paths }) => void openFromOutside(app, paths, "open"));
+    // One event per file reaches Aed for what Finder opened together: they are one batch.
+    const openBatch = batchArrivals<string>(OPEN_BATCH_MS, (paths) => void openFromOutside(app, paths, "open"));
+    Application.on("openFiles", ({ paths }) => openBatch(paths));
   }
   UrlScheme.on("open", ({ url }) => {
     const refs = parseOpenLink(url);

@@ -52,6 +52,7 @@ import {
 import {
   activeWindow,
   askEachWindowThenQuit,
+  batchArrivals,
   editorWindows,
   nextWindowId,
   noteWindowFocus,
@@ -1366,6 +1367,20 @@ describe("quit guard (I-016)", () => {
     const first = nextWindowId();
     expect(first).toMatch(/^aed-\d+$/);
     expect(nextWindowId()).toBe(`aed-${Number(first.slice(4)) + 1}`);
+  });
+
+  test("files that arrive one by one within the batch window open as one batch", () => {
+    const timers: (() => void)[] = [];
+    const batches: string[][] = [];
+    const arrive = batchArrivals<string>(120, (b) => batches.push(b), (run) => timers.push(run));
+    arrive(["/a"]);
+    arrive(["/b", "/c"]);
+    expect(timers.length).toBe(1);
+    timers.shift()!();
+    expect(batches).toEqual([["/a", "/b", "/c"]]);
+    arrive(["/d"]);
+    timers.shift()!();
+    expect(batches).toEqual([["/a", "/b", "/c"], ["/d"]]);
   });
 
   test("a quit asks each window with unsaved tabs in turn, and any Cancel cancels it", () => {

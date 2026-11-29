@@ -190,7 +190,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 
 - **一个进程，多个窗口**（`App.tsx`、`src/windows.ts`）。第一个窗口是 App 自己的首个窗口 `"main"`（App 根直接渲染 `EditorWindow`，尺寸、最小尺寸、隐藏标题栏、`restoreBounds` 来自 `nsh.json` `window`，`EditorWindow` 再 `set` 一次标题栏与最小尺寸）；之后的用 `Window.open` 开，id 依次为 `aed-2`、`aed-3`……（`nextWindowId`），选项是 `EDITOR_WINDOW_OPTIONS`（同样的 `1280×800`、`760×520`、52pt 隐藏标题栏）。每个窗口的 `EditorWindow` 有自己的工作区、Tab、终端；偏好与 Recent 是全 App 一份（`src/preferences.ts`）。窗口挂载时把自己登记进 `src/windows.ts`（`registerWindow`，卸载时注销），获得焦点时记下（`noteWindowFocus`）。
 - **菜单栏与快捷键只有一份**，作用于「当前窗口」（`activeWindow`）：有焦点的那个，否则最后一个有过焦点的，否则最新的。只认 Aed 登记过的窗口（无头测试有一个宿主窗口 `"main"`，`focusedWindow()` 可能是它）。File 菜单有 `New Window`（`⌘⇧N`），另有标准 Window 菜单（`minimize` / `zoom`）。
-- **外部打开**：Finder 双击、拖到 Dock 图标、「打开方式」走 `nsh.json` `fileTypes` → `Application.on("openFiles")`（绝对路径，冷启动的那批也会补发）；命令行带行列走 `aed://open` 链接（见「术语与边界」URL scheme）。两条都进 `openFromOutside`：逐个解析引用（`resolveExternalFileReference`），再由 `planExternalOpen` 决定去处——一批里的文件作为同一窗口的 Tab 一起打开（无文件树，I-007），每个文件夹单独一个窗口；正显示开屏页（`home`）的窗口接下第一份（优先当前窗口），其余开新窗口。找不到的引用照样当文件处理，由它所在的窗口显示「Could not open」。链接里的文件夹不打开（只记一条 `console.warn`）。拖到窗口上的文件仍按「窗口会话」的 `drop-file` 在本窗口打开。
+- **外部打开**：Finder 双击、拖到 Dock 图标、「打开方式」走 `nsh.json` `fileTypes` → `Application.on("openFiles")`（绝对路径，冷启动的那批也会补发）。macOS 把 Finder 一起打开的文件**一个文件一个事件**发来（2026-11-28 打包实测），所以 120ms（`OPEN_BATCH_MS`）内到的算同一批（`batchArrivals`）；命令行带行列走 `aed://open` 链接（见「术语与边界」URL scheme）。两条都进 `openFromOutside`：逐个解析引用（`resolveExternalFileReference`），再由 `planExternalOpen` 决定去处——一批里的文件作为同一窗口的 Tab 一起打开（无文件树，I-007），每个文件夹单独一个窗口；正显示开屏页（`home`）的窗口接下第一份（优先当前窗口），其余开新窗口。找不到的引用照样当文件处理，由它所在的窗口显示「Could not open」。链接里的文件夹不打开（只记一条 `console.warn`）。拖到窗口上的文件仍按「窗口会话」的 `drop-file` 在本窗口打开。
 - **关窗**：窗口 `closeOnPress: false`，红色关闭按钮触发 `closePress` → 有脏 Tab 先问「before closing the window?」→ `win.close()`。关掉的是最后一个 Aed 窗口时随即退出（`quitNow`），与多窗口之前「关窗即退出」一致（`nsh 0.6.1` 没有 `setQuitMode`，网站文档里的 `lastWindowClosed` 是更新的版本）。
 - **退出**：菜单 `{ role: "quit" }`（`⌘Q`）、Dock 的「退出」、命令面板 `File: Quit Aed`，以及 `setQuitRequestOptions({ system: true })` 打开后的注销 / 重启 / 关机，都到 `Application.on("quitRequest")` → `askEachWindowThenQuit`：有脏 Tab 的窗口逐个提到前面问「before quitting?」，全部放行才 `Application.quit()`；任何一个 `Cancel`（或那个窗口已经有确认框）就 `Application.cancelQuitRequest()`。系统请求 110 秒没回答由 NSH 自动取消。
 - 窗口标题是文件夹名，没有文件夹时是当前文件名，都没有时是 `Aed`；有脏 Tab 时加 ` — Edited`（`windowTitle`）。只给人看，没有程序读它。
@@ -380,3 +380,9 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 | 桌面真机窗口测试 | `nsh test App.tsx --target macos` | AppKit 真机窗口逐步交互验证 |
 | 界面截图检查 | `.scratch/shots.test.tsx`、`shots2.test.tsx`（`--target macos`，只启动不输入） | 2026-11-28：浅色 / 深色的欢迎页、工作区、代码、Markdown、图片、表格、设置窗口、组件陈列。修掉：主按钮浅色下黑字、主题卡选中框被裁、默认字体未安装退回比例字体。没截：要点按才出现的浮层（命令面板、查找条、右键菜单、终端），留给真机手测 |
 | 打包体积与速度 | `nsh package --target macos` | 首次约 1.5 分钟（构建 release runner），之后不到 1 秒 |
+
+### 真机核对（2026-11-28，打包安装后）
+
+- 冷启动只有一个窗口（`main`，1280×800，隐藏标题栏）；Finder 选中两个文件打开 → 同一窗口两个 Tab；再打开文件夹 → 新窗口；`aed file:line` → 新窗口跳到该行；`osascript quit` → 进程退出。
+- **桌面文件夹的系统授权**：Aed 第一次读 `~/Desktop` 下的文件时，macOS 弹「“Aed”想访问“桌面”文件夹中的文件」。没点「好」之前，NSH 的 `fs` 调用一直等着（不报错），所以打开桌面上的文件看起来「没反应」。点「好」后正常；被拒过的话到「系统设置 › 隐私与安全性 › 文件与文件夹」里打开 Aed 的「桌面文件夹」。每次重新签名（ad hoc）后系统可能再问一次。`~/Documents`、`~/Downloads`、iCloud 云盘同理。
+

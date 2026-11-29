@@ -150,3 +150,28 @@ export function askEachWindowThenQuit(
   };
   ask(0);
 }
+
+/**
+ * Collect what arrives within `windowMs` into one batch: macOS hands the files
+ * Finder opens together (a multi-selection, a drop on the Dock icon) one
+ * `openFiles` event each, and one batch opens in one window (I-007).
+ */
+export function batchArrivals<T>(
+  windowMs: number,
+  flush: (items: T[]) => void,
+  schedule: (run: () => void, ms: number) => unknown = setTimeout
+): (items: readonly T[]) => void {
+  let pending: T[] | null = null;
+  return (items) => {
+    if (pending) {
+      pending.push(...items);
+      return;
+    }
+    pending = [...items];
+    schedule(() => {
+      const batch = pending ?? [];
+      pending = null;
+      flush(batch);
+    }, windowMs);
+  };
+}
