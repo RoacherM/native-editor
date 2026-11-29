@@ -106,6 +106,14 @@
     },
     "network": {
       "hosts": []
-    }
+    },
+    "application": true,
+    "windows": {
+      "kinds": [
+        "normal",
+        "dialog"
+      ]
+    },
+    "homeDir": true
   }
 }

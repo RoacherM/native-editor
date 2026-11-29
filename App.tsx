@@ -30,10 +30,11 @@ import {
   type CommandItem,
 } from "nsh/base";
 import {
+  currentWindow,
   isAvailable as desktopAvailable,
   Menu as DesktopMenu,
-  titleBar,
   Window,
+  type WindowRef,
 } from "nsh/desktop";
 import type { PreviewMode } from "./src/classify";
 import { FileBadge, Icon } from "./src/icons";
@@ -105,8 +106,6 @@ import {
 
 const DEFAULT_FONT_FAMILY = "JetBrainsMono Nerd Font Mono";
 const DEFAULT_FONT_SIZE = 13;
-const MIN_WINDOW_WIDTH = 760;
-const MIN_WINDOW_HEIGHT = 520;
 
 const FONT_FAMILY_PRESETS = [
   "JetBrainsMono Nerd Font Mono",
@@ -1431,37 +1430,15 @@ const COMMAND_HANDLERS: Record<string, (actions: AppActions) => void> = {
   "mode-diff": (a) => a.setMode("diff"),
 };
 
-let lastEnforcedKey = "";
-
-function enforceMinWindowSize(width: number, height: number): void {
-  if (!desktopAvailable || width <= 0 || height <= 0) return;
-  const w = Math.round(width);
-  const h = Math.round(height);
-  if (w >= MIN_WINDOW_WIDTH && h >= MIN_WINDOW_HEIGHT) {
-    lastEnforcedKey = "";
-    return;
-  }
-  const key = `${w}x${h}`;
-  if (key === lastEnforcedKey) return;
-  lastEnforcedKey = key;
-  Window.setFrame({
-    size: {
-      width: Math.max(w, MIN_WINDOW_WIDTH),
-      height: Math.max(h, MIN_WINDOW_HEIGHT),
-    },
-  });
-}
-
 function setupDesktopChrome(
+  win: WindowRef,
   actions: AppActions,
   recentWorkspaces: Accessor<string[]>,
   onSelectRecent: (folderPath: string) => void,
   edited: Accessor<boolean>
 ): void {
   if (!desktopAvailable) return;
-  Window.setTitleBar({ style: "hidden" });
-  Window.setFrame({ size: { width: 1280, height: 800 } });
-  effect(() => Window.setTitle(windowTitle(edited())));
+  effect(() => win.set({ title: windowTitle(edited()) }));
   effect(() => {
     const recentItems = recentWorkspaces().map((ws) => ({
       label: path.basename(ws) || ws,
@@ -2026,7 +2003,8 @@ async function initUserPreferences(
   if (shell) defaultShell.set(shell);
 }
 
-function App(): JSX.Element {
+function EditorWindow(): JSX.Element {
+  const win = currentWindow();
   const initialRoot = getInitialWorkspaceRoot();
   const workspaceRoot = signal<string>(initialRoot);
   const recentWorkspaces = signal<string[]>([]);
@@ -2207,7 +2185,7 @@ function App(): JSX.Element {
       pendingReveal.set(reveal);
       activateLoadedTab(target.path, file);
     }
-    if (desktopAvailable) Window.orderFront();
+    if (desktopAvailable) win.focus();
   };
 
   /** The file for a tab, or null after showing why it cannot be opened. */
@@ -2395,11 +2373,11 @@ function App(): JSX.Element {
     quit: quitting.quit,
   });
 
-  setupDesktopChrome(actions, recentWorkspaces, switchToWorkspace, quitting.edited);
+  setupDesktopChrome(win, actions, recentWorkspaces, switchToWorkspace, quitting.edited);
   cleanup(bindAppShortcuts(actions));
 
   const leftPad = computed(() =>
-    Math.max(12, desktopAvailable ? titleBar().left : 12)
+    Math.max(12, desktopAvailable ? win.titleBar().left : 12)
   );
   const activeFile = computed(() => {
     const p = activeFilePath();
@@ -2448,14 +2426,7 @@ function App(): JSX.Element {
     <View
       testID="app-root"
       class="flex-1 flex-col overflow-hidden"
-      style={{
-        backgroundColor: activeTheme().ui.background,
-        minWidth: MIN_WINDOW_WIDTH,
-        minHeight: MIN_WINDOW_HEIGHT,
-      }}
-      onLayout={({ bounds }) =>
-        enforceMinWindowSize(bounds.size.width, bounds.size.height)
-      }
+      style={{ backgroundColor: activeTheme().ui.background }}
       onFileDrop={({ uris }) => {
         void (async () => {
           for (const uri of uris) await openExternalFile(uri, "drop");
@@ -2680,6 +2651,28 @@ function App(): JSX.Element {
         onRunCommand={(cmdId) => COMMAND_HANDLERS[cmdId]?.(actions)}
       />
     </View>
+  );
+}
+
+/** Every editor window's size, minimum and title bar (DESIGN.md「界面设计语言」). */
+const EDITOR_WINDOW_OPTIONS = {
+  title: "Aed",
+  defaultSize: { width: 1280, height: 800 },
+  minSize: { width: 760, height: 520 },
+  titleBar: { style: "hidden" },
+  restoreBounds: true,
+} as const;
+
+/**
+ * The first window. Not `"main"`: headless `nsh test` (0.6.1) holds that id
+ * already and shows nothing in a second window under it; and its size is set
+ * here, not in nsh.json `window`, which headless runs leave out (DESIGN.md 踩坑 16).
+ */
+function App(): JSX.Element {
+  return (
+    <Window id="aed" {...EDITOR_WINDOW_OPTIONS}>
+      {() => <EditorWindow />}
+    </Window>
   );
 }
 

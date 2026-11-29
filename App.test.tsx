@@ -1,3 +1,4 @@
+import path from "path";
 import { describe, expect, open, test } from "nsh/test";
 import {
   classifyFile,
@@ -87,7 +88,8 @@ import {
   textChunk,
 } from "./src/terminalPage";
 
-const FIXTURE_ROOT = "/Users/byronwayne/Projects/sides/native-editor/fixtures";
+// `path.resolve` in a test resolves against the app's directory (nsh 0.6.1).
+const FIXTURE_ROOT = path.resolve("fixtures");
 
 describe("classify, multimedia probes & Ghostty config verification", () => {
   test("classifies markdown, code, table, diff, image, video, audio, quicklook, and binary files", () => {
@@ -486,7 +488,13 @@ async function runInTerminal(app: TestApp, cmd: string, marker: string): Promise
   );
 }
 
-const showsText = (app: TestApp, text: string) => app.texts().some((t) => t === text);
+/**
+ * `text` is a text on screen, or a line of the open editor: nsh 0.6.1 leaves an
+ * `Editor`'s content out of `texts()`, `value()` reads it.
+ */
+const showsText = (app: TestApp, text: string) =>
+  app.texts().some((t) => t === text) ||
+  (app.value("id:preview-editor") ?? "").split("\n").includes(text);
 
 /** Longer than one disk check (DISK_CHECK_MS = 1500), so a wrong banner would have appeared. */
 const pastOneDiskCheck = () => new Promise((resolve) => setTimeout(resolve, 2000));
@@ -734,8 +742,10 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     expect(app.shows("id:theme-preset-tokyo-night")).toBe(true);
     await app.press("id:theme-preset-tokyo-night");
     await app.press("id:font-preset-Menlo");
+    // The size starts from Ghostty's `font-size` where the machine sets one, else 13.
+    const startPx = Number(app.texts().find((t) => /^\d+px$/.test(t))?.slice(0, -2));
     await app.press("id:font-size-inc");
-    expect(app.shows("text:15px")).toBe(true);
+    expect(app.shows(`text:${startPx + 1}px`)).toBe(true);
     await app.press("id:font-reset-btn");
     expect(app.shows("text:13px")).toBe(true);
     await app.press("id:font-dialog-close");
