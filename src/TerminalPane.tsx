@@ -44,6 +44,7 @@ import {
   type Utf8Stream,
 } from "./terminalPage";
 import { EDITOR_THEMES, type EditorTheme } from "./themes";
+import { hostParam } from "./workspace";
 import { XTERM_RUNTIME_JS } from "./xtermVendor.generated";
 
 // DESIGN.md「内置 PTY 终端与 Ghostty 配置探测」. The I/O shell of the
@@ -442,7 +443,11 @@ function endSession(tab: TermTab, session: PtySession, code: number | null | und
   deps.output(tab, [textChunk(`\r\n[${untracked(() => tab.title())}] session ended${status}\r\n`)]);
 }
 
-/** The bridge's arguments: the shell, TERM_PROGRAM, Ghostty's resources and the start size. */
+/**
+ * The bridge's arguments: the shell, TERM_PROGRAM, Ghostty's resources, the
+ * start size and the test-only shell home (`host.params.terminalHome`, "" in
+ * a packaged Aed: the shell keeps the user's HOME).
+ */
 function bridgeArgs(tab: TermTab, deps: SessionDeps): string[] {
   const app = untracked(() => deps.app());
   const size = tab.size ?? deps.lastSize();
@@ -455,6 +460,7 @@ function bridgeArgs(tab: TermTab, deps: SessionDeps): string[] {
     app?.resourcesDir || "",
     String(size.rows),
     String(size.cols),
+    hostParam("terminalHome"),
   ];
 }
 

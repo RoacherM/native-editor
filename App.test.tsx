@@ -1,5 +1,5 @@
 import path from "path";
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, open as openApp, test } from "nsh/test";
 import {
   classifyFile,
   formatHexDump,
@@ -105,6 +105,21 @@ import {
 
 // `path.resolve` in a test resolves against the app's directory (nsh 0.6.1).
 const FIXTURE_ROOT = path.resolve("fixtures");
+
+/**
+ * The terminal shells of every app a test opens get this HOME and HISTFILE
+ * (`host.params.terminalHome`), so test commands never reach the user's
+ * `~/.zsh_history` or run the user's shell start-up files (I-021).
+ */
+const TERMINAL_HOME = `/tmp/aed-e2e-home-${Date.now().toString(36)}`;
+
+type OpenOptions = NonNullable<Parameters<typeof openApp>[1]>;
+
+/** `open` from `nsh/test`, with the test terminal home added to the host params. */
+function open(entry: string, options: OpenOptions) {
+  const host = options.host ?? {};
+  return openApp(entry, { ...options, host: { ...host, params: { terminalHome: TERMINAL_HOME, ...host.params } } });
+}
 
 describe("classify, multimedia probes & Ghostty config verification", () => {
   test("classifies markdown, code, table, diff, image, video, audio, quicklook, and binary files", () => {
@@ -2666,6 +2681,29 @@ describe("terminal: xterm WebView, frame protocol & PTY bridge (I-019)", () => {
   });
 
   // The PTY bridge, through the app's own terminal (a test file cannot spawn processes).
+  test("a test's shell has its own HOME and HISTFILE, not the user's", async () => {
+    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    await runInTerminal(app, 'echo "H=$HOME|F=$HISTFILE|M=$(stat -f %Lp "$HOME")"', "HOME_SHOWN");
+    expect(showsText(app, `H=${TERMINAL_HOME}|F=${TERMINAL_HOME}/.zsh_history|M=700`)).toBe(true);
+  });
+
+  test("a terminal home that is a symlink is refused, and no shell starts", async () => {
+    const setup = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    const link = `${TERMINAL_HOME}-link`;
+    await runInTerminal(setup, `rm -f ${link} && ln -s /tmp ${link}`, "LINK_MADE");
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      host: { params: { terminalHome: link } },
+    });
+    await app.press("id:titlebar-toggle-terminal");
+    await termPage(app, { type: "focus", focused: false }); // turns on the text mirror
+    await app.waitUntil(() => showsText(app, `aed: terminal home ${link} is not a folder of this user`), { timeout: 8000 });
+    await app.waitUntil(() => showsText(app, "[1: zsh] session ended (exit 1)"), { timeout: 8000 });
+    await runInTerminal(setup, `rm -f ${link}`, "LINK_GONE");
+  });
+
   test("a resize from the page reaches the shell as its terminal size", async () => {
     const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
     await runInTerminal(app, "stty size", "SIZE_FIRST");

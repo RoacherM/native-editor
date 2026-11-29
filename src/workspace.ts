@@ -298,7 +298,7 @@ export async function resolveExternalFileReference(raw: string): Promise<FileLoc
 }
 
 /** `host.params[key]` when it is a non-empty string (the tests and an embedding app set them), else "". */
-function hostParam(key: string): string {
+export function hostParam(key: string): string {
   const value = host?.params?.[key];
   return typeof value === "string" && value.trim().length > 0 ? value : "";
 }

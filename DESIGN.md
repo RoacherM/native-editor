@@ -45,6 +45,7 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 | `Storage` 键 | `aed.recentWorkspaces` | JSON 字符串数组（最多保留最近 5 个显式打开的非 `/` 工作区目录，单独打开外部文件不写入）；未设置时回退旧键 `native-editor.recentWorkspaces`，解析失败回退 `[]`。所有窗口共用一份（`src/preferences.ts`）：先读入已存列表，之后的记录（启动目录、切换目录）都排在读取之后（`rememberWorkspace`），不会用空列表覆盖它（I-017） |
 | Host 参数 | `host.params.workspaceRoot` | 第一个窗口的初始工作区目录（`launchFromHostParams`），供测试与嵌入宿主用；未设置时为 `""`（展示 `WelcomePanel` 开屏页并列出 `Recent` 供点击打开，绝不自动进入旧工作区或扫 `$HOME`、`/`）。打包的 Aed 没有宿主参数。`AED_ROOT` / `NATIVE_EDITOR_ROOT` 环境变量随 `launcher.c` 一起删除（只有它设置过），`nsh.json` `process.env` 白名单不再含 `AED_*` |
 | Host 参数 | `host.params.openFile` | 第一个窗口启动时以无文件树（`workspaceRoot = ""`）方式打开的文件引用，可带 `:line(:col)` / `#L` 后缀，由 `resolveExternalFileReference()` 先按原样找文件，找不到才剥后缀并跳到该行（不写入 Recent）。`AED_OPEN_FILE` / `NATIVE_EDITOR_OPEN_FILE` 同上删除 |
+| Host 参数（仅测试） | `host.params.terminalHome` | 终端 Shell 的 `HOME`（`HISTFILE` 为其下 `.zsh_history`，并去掉 `ZDOTDIR`），让测试命令不写进用户的 Shell 历史、不跑用户的启动文件（I-021）。PTY 桥第 7 个参数传入，桥先把它建成 0700 目录；是符号链接或不属于当前用户时桥报错退出、不起 Shell。打包的 Aed 没有宿主参数，Shell 用用户自己的 `HOME`。`App.test.tsx` 的 `open` 包装给每个测试 App 加上 `/tmp/aed-e2e-home-<run>` |
 | URL scheme | `aed://open?ref=<引用>&ref=…` | 外部带行列打开文件的唯一入口（`nsh.json` `schemes: ["aed"]`，`UrlScheme.on("open")` → `parseOpenLink`）。`ref` 是 URL 编码的绝对路径或 `file://` URL，可带 `:line(:col)` / `#L`；相对路径与其它 host / scheme 一律不认。一个链接里的文件作为同一批打开（同一窗口的多个 Tab）。**链接不打开文件夹**：任何网页或程序都能发 `aed://`，而打开文件夹会在那里跑 `git status`（仓库配置可让 git 执行命令），所以文件夹只走 Finder / `open -a Aed`。写入方：`scripts/aed`。改格式要同时改两边 |
 | 每用户缓存目录 | `~/Library/Caches/dev.byronwayne.aed/` | Aed 自己的临时文件都放这里（`aedCacheDir()`）。App 侧 `fs/promises` 没有 `mode` / `chmod`，只在其下 `mkdir` 出 `ql/`，靠 `~/Library` 本身是 `0700`。WebKit 也把 Aed 的网页缓存放在同一目录的 `WebKit/` 下，两者互不干扰。I-018 的原生写入方（`aed_paths.h` 的 `O_NOFOLLOW` 校验）已随 Finder 队列删除 |
 | 旧 Finder 队列 | `<缓存目录>/open-<pid>/` | 已废弃：`launcher` / `finder_bridge.m` 删除后没有写入方，App 也不再读。升级后可能留下空目录或少量 `<seq>.path`，内容只是路径，不影响新版本，可以手动删除 |
@@ -169,7 +170,7 @@ Aed 的行为由下面 14 个状态机决定（#8 是多窗口后新的外部打
 
 I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`python3` 的 `pty.fork()` 给 Shell 一个真终端，两者之间是有帧格式的双向协议。纯协议在 `src/terminalPage.ts`（无 I/O，可单测），`src/TerminalPane.tsx` 只做 I/O 外壳。
 
-- **PTY 桥（`PTY_BRIDGE_PY`）**：`process.spawn("python3", ["-u", "-c", PTY_BRIDGE_PY, shellPath, termProgram, ghosttyResourcesDir, rows, cols], { cwd, stdin: "pipe" })`。子进程设 `TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM`、`DISABLE_AUTO_TITLE=true`、`PROMPT_EOL_MARK=""`（有 Ghostty 时加 `GHOSTTY_RESOURCES_DIR`），再 `execvp(shell, [shell, "-l"])`。起始尺寸取该 Tab 页面量过的尺寸，没量过取最近一次量到的，都没有用 32×140（`DEFAULT_ROWS` × `DEFAULT_COLS`）。本机 `/usr/bin/python3` 3.9.6 与 Homebrew 3.15.0 实测都能跑。
+- **PTY 桥（`PTY_BRIDGE_PY`）**：`process.spawn("python3", ["-u", "-c", PTY_BRIDGE_PY, shellPath, termProgram, ghosttyResourcesDir, rows, cols], { cwd, stdin: "pipe" })`。子进程设 `TERM=xterm-256color`、`COLORTERM=truecolor`、`TERM_PROGRAM`、`DISABLE_AUTO_TITLE=true`、`PROMPT_EOL_MARK=""`（有 Ghostty 时加 `GHOSTTY_RESOURCES_DIR`），再 `execvp(shell, [shell, "-l"])`。有第 7 个参数（仅测试，`host.params.terminalHome`）时另设 `HOME` 与 `HISTFILE`，见「术语与边界」。起始尺寸取该 Tab 页面量过的尺寸，没量过取最近一次量到的，都没有用 32×140（`DEFAULT_ROWS` × `DEFAULT_COLS`）。本机 `/usr/bin/python3` 3.9.6 与 Homebrew 3.15.0 实测都能跑。
   - stdin 每行一帧：`D<base64>` 是给 Shell 的字节；`R<rows> <cols>` 改尺寸（`TIOCSWINSZ`，内核随即给前台进程组发 `SIGWINCH`；行 1–500、列 1–1000，越界丢弃）。输入先进桥内队列，PTY 可写时才写，所以不读输入的程序不会卡住输出。stdin EOF 时给 Shell 发 `SIGHUP`。
   - stdout 每行一帧：`O<base64>` 是 PTY 输出原始字节（一次最多读 64 KB），Shell 结束后发一次 `X<退出码>`（被信号结束为 128+n）再退出。base64 让 UTF-8 永远不会在 chunk 边界被切断；宿主用 `createLineSplitter` 自己切行，不用 `spawn` 的 `lines: true`（运行时遇到超长行会结束子进程）。桥自己的 stderr（如 Python 报错）原样显示在该 Tab 里。
 - **页面（`vendor/xterm/page.mjs` → `XTERM_RUNTIME_JS`）**：壳页 `buildTerminalShellHtml(background)` 只有 CSP（`default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'`）、xterm 的 CSS 与一个空根节点，0 个 `<script>`，不加载任何远程资源；运行时在 `onLoad` 用 `injectJavaScript` 注入（踩坑 #10），`!window.__aedTerm` 守卫防重复注入。`html` 只在挂载时生成一次（换值会重载页面），底色取挂载时的主题，防白闪。
@@ -347,7 +348,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
    - `Application.quit()` 在无头运行里什么都不做（`quit` 监听也不跑），所以 `quitNow` 先 `host.post("aed.quitting")`，测试读 `app.host.posts()`。
    - `os.homedir()` 需要 `capabilities.homeDir: true`；声明了 capabilities 的 App 还要 `application: true`（菜单栏）和 `windows`（`<Window>` / `Window.open`）。每个无头 App 都会报一条 `the status bar is not granted`，与 Aed 无关（空 App 也报）。
    - `Window.setFrame` / `setTitleBar` / `setTitle` / `orderFront` 已删除，换成 `<Window>` 的属性、`WindowRef.set()` 与 `focus()`。
-   - 「UTF-8 split across input frames」只送出半个字符（第一帧）时，zsh 的行编辑器会自己把这半个字符重绘出来（镜像里是 `~ ho �`，清空历史也一样），那是 Shell 的输出，不是 Aed 解码错。测试只要求 Aed 解码的含「中」的输出行没有 `�`。另：E2E 用的是本机真实的登录 Shell 与 `HOME`，测试命令会写进用户的 Shell 历史（I-021）。
+   - 「UTF-8 split across input frames」只送出半个字符（第一帧）时，zsh 的行编辑器会自己把这半个字符重绘出来（镜像里是 `~ ho �`，清空历史也一样），那是 Shell 的输出，不是 Aed 解码错。测试只要求 Aed 解码的含「中」的输出行没有 `�`。另：E2E 用本机真实的登录 Shell，但 `HOME` / `HISTFILE` 指向每次运行一个的临时目录（`host.params.terminalHome`，I-021），测试命令不进用户的 Shell 历史，用户的 `.zshrc` 也不跑。
 
 ---
 

@@ -16,8 +16,11 @@ const MAX_COLS = 1000;
 
 /**
  * The PTY bridge, run as `python3 -u -c PTY_BRIDGE_PY shell termProgram
- * ghosttyResourcesDir rows cols`. `pty.fork()` gives the shell a real
- * terminal. Line frames both ways, so a chunk boundary never cuts a
+ * ghosttyResourcesDir rows cols [home]`. A `home` (tests only,
+ * `host.params.terminalHome`) is made a private 0700 directory and becomes the
+ * shell's HOME and HISTFILE's folder, so the user's history and start-up files
+ * stay untouched; the bridge refuses one that is a symlink or someone else's.
+ * `pty.fork()` gives the shell a real terminal. Line frames both ways, so a chunk boundary never cuts a
  * character or a frame:
  * - stdin: `D<base64>` input bytes; `R<rows> <cols>` resize (TIOCSWINSZ, the
  *   kernel sends the shell SIGWINCH);
@@ -28,7 +31,7 @@ const MAX_COLS = 1000;
  * the shell.
  */
 export const PTY_BRIDGE_PY = `
-import base64, fcntl, os, pty, select, signal, struct, sys, termios
+import base64, fcntl, os, pty, select, signal, stat, struct, sys, termios
 
 def set_size(fd, rows, cols):
     try:
@@ -54,8 +57,20 @@ def parse_size(rows, cols):
     except ValueError:
         return None
 
+def private_home(home):
+    try:
+        os.mkdir(home, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(home)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        sys.exit("aed: terminal home %s is not a folder of this user" % home)
+    os.chmod(home, 0o700)
+    return home
+
 def start(argv):
     shell = argv[1] or os.environ.get("SHELL") or "/bin/sh"
+    home = private_home(argv[6]) if len(argv) > 6 and argv[6] else ""
     pid, master = pty.fork()
     if pid == 0:
         os.environ["TERM"] = "xterm-256color"
@@ -65,6 +80,10 @@ def start(argv):
         os.environ["PROMPT_EOL_MARK"] = ""
         if argv[3]:
             os.environ["GHOSTTY_RESOURCES_DIR"] = argv[3]
+        if home:
+            os.environ["HOME"] = home
+            os.environ["HISTFILE"] = os.path.join(home, ".zsh_history")
+            os.environ.pop("ZDOTDIR", None)
         os.execvp(shell, [shell, "-l"])
     set_size(master, *(parse_size(argv[4], argv[5]) or (${DEFAULT_ROWS}, ${DEFAULT_COLS})))
     fcntl.fcntl(master, fcntl.F_SETFL, fcntl.fcntl(master, fcntl.F_GETFL) | os.O_NONBLOCK)
