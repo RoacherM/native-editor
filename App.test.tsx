@@ -473,9 +473,9 @@ const termType = (app: TestApp, data: string) => termPage(app, { type: "input", 
 
 async function runInTerminal(app: TestApp, cmd: string, marker: string): Promise<void> {
   // The first window's terminal: links and Finder may have opened others.
-  if (!app.shows("id:window-aed >> id:terminal-pane")) {
-    await app.press("id:window-aed >> id:titlebar-toggle-terminal");
-    await app.waitFor("id:window-aed >> id:terminal-pane");
+  if (!app.shows("id:window-main >> id:terminal-pane")) {
+    await app.press("id:window-main >> id:titlebar-toggle-terminal");
+    await app.waitFor("id:window-main >> id:terminal-pane");
   }
   await termType(app, `${cmd} && echo ${marker}\r`);
   await app.waitUntil(
@@ -1413,13 +1413,14 @@ describe("quit guard (I-016)", () => {
     await app.waitFor("id:preview-editor");
     await app.type("id:preview-editor", "// unsaved\n");
     answerAlerts(app, "Cancel", "Don't Save");
-    await app.window("aed").pressClose();
+    await app.window("main").pressClose();
     expect(lastAlertTitle(app)).toBe("Save changes to main.ts before closing the window?");
-    expect(app.window("aed").state()?.visible).toBe(true);
+    expect(app.window("main").state()?.visible).toBe(true);
     expect(quitPosted(app)).toBe(false);
-    await app.window("aed").pressClose();
+    await app.window("main").pressClose();
     await quitLeaves(app);
-    expect(app.window("aed").state()).toBe(null);
+    // The app's first window hides rather than going (nsh keeps "main"); the quit is what ends it.
+    expect(app.window("main").state()?.visible ?? false).toBe(false);
   });
 
   // ⌘Q is the menu's (headless runs have no menu bar); the palette runs the same action.

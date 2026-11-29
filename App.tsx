@@ -29,10 +29,10 @@ const SETTINGS_WINDOW_OPTIONS = {
 
 /**
  * The app: its windows, the menu bar and shortcuts they share, quitting and
- * what the system opens with Aed. The first window is `aed`, not `"main"`:
- * headless `nsh test` (0.6.1) holds that id already and shows nothing in a
- * second window under it; its size is set here, not in nsh.json `window`,
- * which headless runs leave out (DESIGN.md 踩坑 16).
+ * what the system opens with Aed. The first editor window is the app's own
+ * first window (`"main"`, nsh.json `window` sizes it): nsh 0.6.1's macOS
+ * runner opens that window whatever the root declares, so a `<Window>` here
+ * would leave an empty one behind it (DESIGN.md 踩坑 16).
  */
 function App(): JSX.Element {
   const app: AppShell = {
@@ -70,11 +70,7 @@ function App(): JSX.Element {
   });
   setupApplicationMenu(app);
   cleanup(bindAppShortcuts(app));
-  return (
-    <Window id="aed" {...EDITOR_WINDOW_OPTIONS}>
-      {() => <EditorWindow launch={launchFromHostParams()} app={app} />}
-    </Window>
-  );
+  return <EditorWindow launch={launchFromHostParams()} app={app} />;
 }
 
 mount(App);

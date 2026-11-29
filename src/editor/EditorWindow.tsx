@@ -14,7 +14,7 @@ import {
 } from "nsh";
 import { ResizablePanel, ResizablePanelGroup, type CommandItem } from "nsh/base";
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
-import { quitNow } from "../app/shell";
+import { EDITOR_WINDOW_OPTIONS, quitNow } from "../app/shell";
 import type { PreviewMode } from "../classify";
 import { PreviewPane } from "../PreviewPane";
 import {
@@ -404,6 +404,11 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
     quit: props.app.quit,
   });
 
+  // The first window is the app's own (`"main"`): it takes the editor window's
+  // title bar and minimum here, as the windows Window.open makes do.
+  if (desktopAvailable && win.main) {
+    win.set({ titleBar: EDITOR_WINDOW_OPTIONS.titleBar, minSize: EDITOR_WINDOW_OPTIONS.minSize, title: "Aed" });
+  }
   // The close button asks first about unsaved tabs. Closing the last window
   // quits, as it did before multiple windows (nsh 0.6.1 has no quit mode).
   win.set({ closeOnPress: false });

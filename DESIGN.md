@@ -188,7 +188,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 
 `nsh 0.6.1` 起这些都由 NSH 自己的 API 完成，`.app` 里只有 `nsh package` 生成的 runner，没有 Aed 自己的原生代码（之前的 `launcher.c` / `finder_bridge.m` 见「试过不做的方案」）。
 
-- **一个进程，多个窗口**（`App.tsx`、`src/windows.ts`）。第一个窗口是 `<Window id="aed">`，之后的用 `Window.open` 开，id 依次为 `aed-2`、`aed-3`……（`nextWindowId`）。所有窗口共用窗口选项 `EDITOR_WINDOW_OPTIONS`（`1280×800`，`minSize` `760×520`，隐藏标题栏，`restoreBounds`）。每个窗口的 `EditorWindow` 有自己的工作区、Tab、终端；偏好与 Recent 是全 App 一份（`src/preferences.ts`）。窗口挂载时把自己登记进 `src/windows.ts`（`registerWindow`，卸载时注销），获得焦点时记下（`noteWindowFocus`）。
+- **一个进程，多个窗口**（`App.tsx`、`src/windows.ts`）。第一个窗口是 App 自己的首个窗口 `"main"`（App 根直接渲染 `EditorWindow`，尺寸、最小尺寸、隐藏标题栏、`restoreBounds` 来自 `nsh.json` `window`，`EditorWindow` 再 `set` 一次标题栏与最小尺寸）；之后的用 `Window.open` 开，id 依次为 `aed-2`、`aed-3`……（`nextWindowId`），选项是 `EDITOR_WINDOW_OPTIONS`（同样的 `1280×800`、`760×520`、52pt 隐藏标题栏）。每个窗口的 `EditorWindow` 有自己的工作区、Tab、终端；偏好与 Recent 是全 App 一份（`src/preferences.ts`）。窗口挂载时把自己登记进 `src/windows.ts`（`registerWindow`，卸载时注销），获得焦点时记下（`noteWindowFocus`）。
 - **菜单栏与快捷键只有一份**，作用于「当前窗口」（`activeWindow`）：有焦点的那个，否则最后一个有过焦点的，否则最新的。只认 Aed 登记过的窗口（无头测试有一个宿主窗口 `"main"`，`focusedWindow()` 可能是它）。File 菜单有 `New Window`（`⌘⇧N`），另有标准 Window 菜单（`minimize` / `zoom`）。
 - **外部打开**：Finder 双击、拖到 Dock 图标、「打开方式」走 `nsh.json` `fileTypes` → `Application.on("openFiles")`（绝对路径，冷启动的那批也会补发）；命令行带行列走 `aed://open` 链接（见「术语与边界」URL scheme）。两条都进 `openFromOutside`：逐个解析引用（`resolveExternalFileReference`），再由 `planExternalOpen` 决定去处——一批里的文件作为同一窗口的 Tab 一起打开（无文件树，I-007），每个文件夹单独一个窗口；正显示开屏页（`home`）的窗口接下第一份（优先当前窗口），其余开新窗口。找不到的引用照样当文件处理，由它所在的窗口显示「Could not open」。链接里的文件夹不打开（只记一条 `console.warn`）。拖到窗口上的文件仍按「窗口会话」的 `drop-file` 在本窗口打开。
 - **关窗**：窗口 `closeOnPress: false`，红色关闭按钮触发 `closePress` → 有脏 Tab 先问「before closing the window?」→ `win.close()`。关掉的是最后一个 Aed 窗口时随即退出（`quitNow`），与多窗口之前「关窗即退出」一致（`nsh 0.6.1` 没有 `setQuitMode`，网站文档里的 `lastWindowClosed` 是更新的版本）。
@@ -341,8 +341,8 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
    - `keymap.bind` 的说明（`.nsh/types/nsh/index.d.ts`）：同一按键有多个绑定时只跑最新的；默认在 WebView 有焦点时也会触发。终端借此在有焦点期间接管 ⌘K/⌘F；真机上 WKWebView 焦点与 `keymap` 的交互尚未实测（见 I-019 收尾的手工核对清单）。
 
 16. **升级到 `nsh 0.6.1` 时实测的差异（2026-11-28，无头）**：
-   - 无头 `nsh test` 自己占着窗口 id `"main"`：App 再声明 `<Window id="main">` 只报 `a window with id "main" is open already`，屏幕上什么都没有。第一个窗口因此叫 `aed`。
-   - `<Window>` 不吃 `nsh.json` `window` 的尺寸，也不吃 `open(..., { width, height })`：不传 `defaultSize` 就是 `400×300`，终端一开编辑区只剩 20pt。尺寸写在 `EDITOR_WINDOW_OPTIONS` 里。
+   - 无头 `nsh test` 与 macOS 打包的 runner 都会自己开首个窗口 `"main"`，不管 App 根是否声明了 `<Window>`（网站文档说声明后会省掉它，0.6.1 不是）：根里再声明 `<Window id="main">` 只报 `a window with id "main" is open already`、什么都不显示；声明成别的 id（之前的 `aed`）则真机上多一个空的黑窗口挡在后面（2026-11-28 打包后发现）。所以 App 根直接渲染第一个 `EditorWindow`，它就是 `main`。
+   - 声明的 `<Window>` / `Window.open` 不吃 `nsh.json` `window` 的尺寸，也不吃 `open(..., { width, height })`：不传 `defaultSize` 就是 `400×300`。`main` 吃 `nsh.json` `window`（真机）与测试的视口（无头）。
    - `Editor` 的内容不在 `app.texts()` 里，要用 `app.value("id:preview-editor")`（测试的 `showsText` 两处都看）；多个窗口时用 `id:window-<窗口 id> >> id:preview-editor` 限定。`texts()` / `press()` 跨所有窗口，同一 testID 出现在多个窗口时 `press` 要求限定。
    - `Application.quit()` 在无头运行里什么都不做（`quit` 监听也不跑），所以 `quitNow` 先 `host.post("aed.quitting")`，测试读 `app.host.posts()`。
    - `os.homedir()` 需要 `capabilities.homeDir: true`；声明了 capabilities 的 App 还要 `application: true`（菜单栏）和 `windows`（`<Window>` / `Window.open`）。每个无头 App 都会报一条 `the status bar is not granted`，与 Aed 无关（空 App 也报）。

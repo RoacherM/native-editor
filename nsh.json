@@ -4,6 +4,22 @@
   "version": "0.0.2",
   "build": 1,
   "icon": "assets/icon.png",
+  "window": {
+    "title": "Aed",
+    "defaultSize": {
+      "width": 1280,
+      "height": 800
+    },
+    "minSize": {
+      "width": 760,
+      "height": 520
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 52
+    },
+    "restoreBounds": true
+  },
   "schemes": [
     "aed"
   ],

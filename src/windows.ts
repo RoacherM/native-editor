@@ -93,7 +93,7 @@ export function activeWindow(focusedId: string | null): EditorWindowHandle | und
 
 let windowCount = 1;
 
-/** A new window's id: `aed-2`, `aed-3`, … (the first window is `aed`). */
+/** A new window's id: `aed-2`, `aed-3`, … (the first window is the app's `"main"`). */
 export function nextWindowId(): string {
   windowCount += 1;
   return `aed-${windowCount}`;
