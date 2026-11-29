@@ -333,6 +333,11 @@ export function parseOpenLink(url: string): string[] | null {
   return refs.length > 0 ? refs : null;
 }
 
+/** A folder's path as Aed keeps it: no trailing slash (Finder hands folders as `…/name/`), `/` stays. */
+export function folderPathOf(p: string): string {
+  return p.replace(/\/+$/, "") || "/";
+}
+
 /** Check whether a path on disk is a directory. */
 export async function isDirectoryPath(targetPath: string): Promise<boolean> {
   try {

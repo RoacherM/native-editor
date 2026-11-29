@@ -5,7 +5,7 @@ import path from "path";
 import { effect, host, keymap } from "nsh";
 import { Application, focusedWindow, isAvailable as desktopAvailable, Menu as DesktopMenu } from "nsh/desktop";
 import { adjustFontSize, recentWorkspaces, resetFontSize } from "../preferences";
-import { isDirectoryPath, resolveExternalFileReference } from "../workspace";
+import { folderPathOf, isDirectoryPath, resolveExternalFileReference } from "../workspace";
 import {
   activeWindow,
   editorWindows,
@@ -49,7 +49,7 @@ async function resolveExternalTargets(
     const found = await resolveExternalFileReference(ref);
     const isFolder = found !== null && (await isDirectoryPath(found.path));
     if (!isFolder) targets.push({ kind: "file", ref });
-    else if (folders === "open") targets.push({ kind: "folder", path: found.path });
+    else if (folders === "open") targets.push({ kind: "folder", path: folderPathOf(found.path) });
     else console.warn(`aed://open names a folder, not opened: ${found.path}`);
   }
   return targets;

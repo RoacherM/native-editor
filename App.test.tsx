@@ -42,6 +42,7 @@ import {
 import { contrast, nshThemeFor, themeTokens } from "./src/ui/theme";
 import {
   externalFileCandidates,
+  folderPathOf,
   gitOverridesFor,
   isBehindDisk,
   normalizeExternalFilePath,
@@ -2125,6 +2126,12 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
 
 describe("races and silent failures (I-017)", () => {
   const GIT_COMMIT = "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --no-verify -m init";
+
+  test("a folder is kept without its trailing slash, as Finder hands it", () => {
+    expect(folderPathOf("/Users/me/fixtures/")).toBe("/Users/me/fixtures");
+    expect(folderPathOf("/Users/me/fixtures")).toBe("/Users/me/fixtures");
+    expect(folderPathOf("/")).toBe("/");
+  });
 
   test("the folder's own git commands are each replaced by a no-op", () => {
     expect(gitOverridesFor(["core.fsmonitor", "filter.lfs.clean", "filter.x.process", "diff.evil.textconv"])).toEqual([

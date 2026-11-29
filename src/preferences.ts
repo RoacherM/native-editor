@@ -5,6 +5,7 @@ import { colorScheme, computed, setColorScheme, setTheme, signal, Storage, type 
 import { discoverTerminalEnvironment, type ShellProfile } from "./TerminalPane";
 import { DEFAULT_THEME_ID, getThemeById, isKnownThemeId, THEME_CHOICES, type EditorTheme } from "./themes";
 import { nshThemeFor, schemeFor } from "./ui/theme";
+import { folderPathOf } from "./workspace";
 
 /** Every Mac has Menlo; a font that is not installed would fall back to a proportional one. */
 export const DEFAULT_FONT_FAMILY = "Menlo";
@@ -106,7 +107,8 @@ function loadRecent(): Promise<void> {
 }
 
 /** Put `folderPath` first in Recent (at most RECENT_LIMIT, never `/`), after the saved list has loaded. */
-export function rememberWorkspace(folderPath: string): void {
+export function rememberWorkspace(rawPath: string): void {
+  const folderPath = folderPathOf(rawPath);
   if (!folderPath || folderPath === "/") return;
   void loadRecent().then(() => {
     const next = [folderPath, ...recentSignal().filter((w) => w !== folderPath)].slice(0, RECENT_LIMIT);
