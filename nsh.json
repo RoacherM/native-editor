@@ -4,6 +4,172 @@
   "version": "0.0.2",
   "build": 1,
   "icon": "assets/icon.png",
+  "schemes": [
+    "aed"
+  ],
+  "fileTypes": [
+    {
+      "name": "Document & Source File",
+      "role": "editor",
+      "extensions": [
+        "md",
+        "markdown",
+        "mdx",
+        "txt",
+        "text",
+        "log",
+        "rst",
+        "adoc",
+        "srt",
+        "vtt",
+        "ass",
+        "mmd",
+        "mermaid",
+        "json",
+        "jsonl",
+        "ndjson",
+        "csv",
+        "tsv",
+        "yaml",
+        "yml",
+        "toml",
+        "ini",
+        "conf",
+        "cfg",
+        "env",
+        "xml",
+        "plist",
+        "diff",
+        "patch",
+        "ts",
+        "tsx",
+        "js",
+        "jsx",
+        "mjs",
+        "cjs",
+        "py",
+        "rs",
+        "go",
+        "c",
+        "h",
+        "cpp",
+        "hpp",
+        "cc",
+        "swift",
+        "java",
+        "kt",
+        "rb",
+        "php",
+        "lua",
+        "zig",
+        "sql",
+        "graphql",
+        "gql",
+        "proto",
+        "css",
+        "scss",
+        "less",
+        "html",
+        "svg",
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "avif",
+        "mp4",
+        "mov",
+        "m4v",
+        "wav",
+        "mp3",
+        "m4a",
+        "flac",
+        "ogg",
+        "pdf"
+      ],
+      "contentTypes": [
+        "public.text",
+        "public.plain-text",
+        "public.utf8-plain-text",
+        "public.source-code",
+        "public.script",
+        "public.shell-script",
+        "public.json",
+        "public.xml",
+        "public.yaml",
+        "org.yaml.yaml",
+        "org.toml.toml",
+        "net.daringfireball.markdown",
+        "public.markdown",
+        "public.comma-separated-values-text",
+        "public.tab-separated-values-text",
+        "public.patch-file",
+        "public.log",
+        "dev.byronwayne.aed.mermaid",
+        "dev.byronwayne.aed.jsonl"
+      ]
+    },
+    {
+      "name": "Any File",
+      "role": "viewer",
+      "contentTypes": [
+        "public.data"
+      ]
+    },
+    {
+      "name": "Folder",
+      "role": "viewer",
+      "contentTypes": [
+        "public.folder"
+      ]
+    }
+  ],
+  "macos": {
+    "infoPlist": {
+      "UTExportedTypeDeclarations": [
+        {
+          "UTTypeIdentifier": "dev.byronwayne.aed.mermaid",
+          "UTTypeDescription": "Mermaid Diagram",
+          "UTTypeConformsTo": [
+            "public.plain-text",
+            "public.text"
+          ],
+          "UTTypeTagSpecification": {
+            "public.filename-extension": [
+              "mmd",
+              "mermaid"
+            ],
+            "public.mime-type": [
+              "text/vnd.mermaid",
+              "text/plain"
+            ]
+          }
+        },
+        {
+          "UTTypeIdentifier": "dev.byronwayne.aed.jsonl",
+          "UTTypeDescription": "JSON Lines Data",
+          "UTTypeConformsTo": [
+            "public.json",
+            "public.plain-text"
+          ],
+          "UTTypeTagSpecification": {
+            "public.filename-extension": [
+              "jsonl",
+              "ndjson"
+            ],
+            "public.mime-type": [
+              "application/x-ndjson",
+              "application/jsonl"
+            ]
+          }
+        }
+      ]
+    }
+  },
   "theme": {
     "cssVars": {
       "dark": {
@@ -89,12 +255,7 @@
         "TERM_PROGRAM",
         "GHOSTTY_RESOURCES_DIR",
         "LANG",
-        "PWD",
-        "AED_ROOT",
-        "AED_OPEN_FILE",
-        "AED_OPEN_QUEUE",
-        "NATIVE_EDITOR_ROOT",
-        "NATIVE_EDITOR_OPEN_FILE"
+        "PWD"
       ]
     },
     "clipboard": true,

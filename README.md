@@ -3,7 +3,7 @@
   <h1>Aed</h1>
   <p><strong>Another editor for code, documents, data and media.</strong></p>
   <p>
-    Lightweight native macOS editor, 10-format previewer, and multi-tab PTY terminal built on Native Shell (<code>nsh 0.3.0</code>).<br />
+    Lightweight native macOS editor, 10-format previewer, and multi-tab PTY terminal built on Native Shell (<code>nsh 0.6.1</code>).<br />
     Zero Electron. Zero network telemetry. ~17 MB standalone Apple Silicon bundle.
   </p>
   <p>
@@ -38,12 +38,13 @@ xattr -cr "/Applications/Aed.app"
 
 ### Opening Files & Workspaces from Finder or CLI
 
-- **Finder**: Double-click any associated file, or drag a file/folder onto the **Aed** Dock icon (`scripts/finder_bridge.m` forwards `application:openFiles:` and `application:openURLs:` directly into the running workspace without spawning duplicate windows).
-- **Terminal**:
+- **Finder**: Double-click any associated file, choose Aed under Open With, or drop files and folders on the **Aed** Dock icon. Files open together as tabs of a window without a file tree; each folder gets a window of its own. All windows run in one Aed process (`File ▸ New Window`, `⌘⇧N`).
+- **Terminal**: link `scripts/aed` into a directory on your `PATH` (`ln -s "$PWD/scripts/aed" ~/.local/bin/aed`), then:
   ```sh
-  open -a Aed /path/to/project
-  open -a Aed README.md
+  aed /path/to/project          # a folder
+  aed src/App.tsx:120:5 README.md  # files, optionally at a line and column
   ```
+  `open -a Aed <path>` works too, without line numbers.
 
 ---
 
@@ -70,7 +71,7 @@ Aed classifies every file by extension, content signature, and byte stream (`src
 
 - **Swiss Structural Grid & Guarded Layout**:
   - Asymmetrical poster welcome screen (`WelcomePanel`) when no workspace is open, transitioning into a 3-pane dock (`Sidebar` + `Editor / Preview` + `TerminalPane`) backed by `ResizablePanelGroup`.
-  - Enforced `760 × 520pt` minimum window geometry in both AppKit (`windowWillResize:toSize:`) and TSX layout bounds so panes never collapse or overlap.
+  - A `760 × 520pt` minimum window size (the window's own `minSize`) so panes never collapse or overlap; closing a window or quitting with unsaved tabs asks first.
 - **Interactive Multi-Tab PTY Terminal**:
   - Real pseudo-terminal sessions spawned via Python `pty.fork()` (`src/TerminalPane.tsx`), supporting `cd` working directory sync, ANSI escape filtering, 50-entry command history (`↑`/`↓`), `Ctrl-C` (`\x03`), and `Ctrl-D` (`\x04`).
   - Switch between installed shells (`zsh`, `fish`, `bash`, `nu`, `sh`) directly from the terminal header or Preferences (`⌘,`).
@@ -103,10 +104,10 @@ Aed classifies every file by extension, content signature, and byte stream (`src
 
 ```mermaid
 flowchart LR
-  Finder["Finder / CLI\nopen -a Aed"] --> Bridge["finder_bridge.dylib\nNSWindowDelegate + Queue"]
-  Bridge --> Queue["~/Library/Caches/dev.byronwayne.aed\nper-process open queue"]
-  Queue --> Workspace["src/workspace.ts\nWorkspace Tree + Git Status"]
-  Workspace --> App["App.tsx\nWindow Shell + Tabs + Keybindings"]
+  Finder["Finder / Open With\nfileTypes -> openFiles"] --> App["App.tsx\nMenu, Shortcuts, Quit, Windows"]
+  CLI["scripts/aed\naed://open?ref=…"] --> App
+  App --> Windows["src/windows.ts\nWhich window opens what"]
+  App --> Workspace["src/workspace.ts\nWorkspace Tree + Git Status"]
   App --> Sidebar["src/Sidebar.tsx\nFiles + Git Diff Tree"]
   App --> Classify["src/classify.ts\n10-Kind Classifier + sips / Hex"]
   Classify --> Preview["src/PreviewPane.tsx\nCode / MD / Table / Diff / Media / PDF"]
@@ -116,23 +117,25 @@ flowchart LR
 
 | Path | Responsibility |
 |---|---|
-| [`App.tsx`](App.tsx) | Window shell, titlebar, `ResizablePanelGroup`, tabs, dialogs, and shortcut routing |
-| [`src/workspace.ts`](src/workspace.ts) | Directory scanner, Git status/diff runner, and per-process Finder open queue consumer |
+| [`App.tsx`](App.tsx) | App shell (menu bar, shortcuts, quit, external opens, new windows) and `EditorWindow` (titlebar, `ResizablePanelGroup`, tabs, dialogs) |
+| [`src/windows.ts`](src/windows.ts) | Open windows, the active window, where an external open goes, and the per-window quit check |
+| [`src/preferences.ts`](src/preferences.ts) | Theme, font, shell and Recent, shared by every window |
+| [`src/workspace.ts`](src/workspace.ts) | Directory scanner, Git status/diff runner, external file references and `aed://open` links |
 | [`src/classify.ts`](src/classify.ts) | 10-format file classifier, CSV/TSV/JSONL parser, Hex formatter, and `sips` PDF/image probe |
 | [`src/PreviewPane.tsx`](src/PreviewPane.tsx) | Format-specific viewers (`CodeEditor`, `Markdown`, `DataTable`, `DiffView`, `Image`, `Video`, `Audio`, `QuickLookBody`, `Binary`) |
 | [`src/mermaid.tsx`](src/mermaid.tsx) | Offline Mermaid syntax validator, offscreen WebKit SVG renderer, and 2x Retina PNG cache |
 | [`src/TerminalPane.tsx`](src/TerminalPane.tsx) | Multi-tab PTY session manager, shell selector, and Ghostty config detector |
 | [`src/Sidebar.tsx`](src/Sidebar.tsx) | Collapsible directory tree and Git working-tree change list |
 | [`src/themes.ts`](src/themes.ts) | 8 color palettes, syntax token colors, and font stacks |
-| [`scripts/`](scripts/) | `launcher.c` (`Aed` Mach-O entrypoint), `finder_bridge.m` (`DYLD_INSERT_LIBRARIES` AppleEvent + window min-size hook), `set_default_handlers.m`, and `package-macos.sh` |
+| [`scripts/`](scripts/) | `package-macos.sh` (wraps `nsh package`), the `aed` command, `set_default_handlers.m`, and the vendored runtime builds |
 
-For persistence keys (`aed.*`), environment variables (`AED_*`), cache and queue paths (`~/Library/Caches/dev.byronwayne.aed/`), and native packaging invariants, see [`DESIGN.md`](DESIGN.md).
+For persistence keys (`aed.*`), the `aed://open` link, the cache path (`~/Library/Caches/dev.byronwayne.aed/`) and packaging, see [`DESIGN.md`](DESIGN.md).
 
 ---
 
 ## Development
 
-Requires [Native Shell (`nsh 0.3.0`)](https://github.com/RoacherM) and Xcode Command Line Tools on macOS (Apple Silicon):
+Requires [Native Shell (`nsh 0.6.1`)](https://nsh.dev) and Xcode Command Line Tools on macOS 14 or later (Apple Silicon):
 
 ```sh
 nsh check                           # TypeScript 7 native typecheck (~0.2s)
@@ -145,7 +148,10 @@ sh scripts/package-macos.sh         # Build, sign, install /Applications/Aed.app
 To register **Aed** as the macOS default handler for core document/data types (`.md`, `.txt`, `.json`, `.jsonl`, `.yaml`, `.toml`, `.csv`, `.tsv`), or for all supported source extensions:
 
 ```sh
-.nsh/out/Aed.app/Contents/MacOS/set_default_handlers          # Core 8 document/data UTIs
-.nsh/out/Aed.app/Contents/MacOS/set_default_handlers --all    # All 50+ code & document UTIs
-.nsh/out/Aed.app/Contents/MacOS/set_default_handlers md json  # Specific extensions only
+sh scripts/package-macos.sh --set-default   # Core 8 document/data UTIs, after installing
+# Or by hand, with more types:
+clang -framework Foundation -framework CoreServices -framework UniformTypeIdentifiers \
+  scripts/set_default_handlers.m -o /tmp/set_default_handlers
+/tmp/set_default_handlers --all               # All 50+ code & document UTIs
+/tmp/set_default_handlers md json             # Specific extensions only
 ```

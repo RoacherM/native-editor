@@ -1,6 +1,5 @@
 import * as os from "os";
 import path from "path";
-import process from "process";
 import {
   Canvas,
   cleanup,
@@ -11,11 +10,10 @@ import {
   lifecycle,
   mount,
   Scroll,
-  setColorScheme,
   signal,
-  Storage,
   Text,
   untracked,
+  UrlScheme,
   View,
   type Accessor,
   type JSX,
@@ -30,11 +28,12 @@ import {
   type CommandItem,
 } from "nsh/base";
 import {
+  Application,
   currentWindow,
+  focusedWindow,
   isAvailable as desktopAvailable,
   Menu as DesktopMenu,
   Window,
-  type WindowRef,
 } from "nsh/desktop";
 import type { PreviewMode } from "./src/classify";
 import { FileBadge, Icon } from "./src/icons";
@@ -45,9 +44,9 @@ import {
   type ExternalOrigin,
   decideGuard,
   deriveEditorSurface,
+  deriveWindowMode,
   nextActiveAfterClose,
   planWorkspaceIntent,
-  runApprovedQuit,
   serialize,
   unsavedQuestion,
   windowTitle,
@@ -57,19 +56,39 @@ import {
 import { describeFailure, saveInStore, type FileStore, type SaveOutcome } from "./src/saving";
 import { CommandPalette, Sidebar } from "./src/Sidebar";
 import {
-  discoverTerminalEnvironment,
-  TerminalPane,
-  type ShellProfile,
-} from "./src/TerminalPane";
+  activeTheme,
+  adjustFontSize,
+  availableShells,
+  cycleTheme,
+  defaultShell,
+  fontFamily,
+  fontSize,
+  loadPreferences,
+  recentWorkspaces,
+  rememberWorkspace,
+  resetFontSize,
+  selectTheme,
+  setDefaultShell,
+  setFontFamily,
+  themeId,
+} from "./src/preferences";
 import {
-  DEFAULT_THEME_ID,
-  EDITOR_THEMES,
-  getThemeById,
-  type EditorTheme,
-} from "./src/themes";
+  activeWindow,
+  askEachWindowThenQuit,
+  editorWindows,
+  nextWindowId,
+  noteWindowFocus,
+  planExternalOpen,
+  registerWindow,
+  type AppActions,
+  type EditorWindowHandle,
+  type ExternalTarget,
+  type WindowLaunch,
+} from "./src/windows";
+import { TerminalPane, type ShellProfile } from "./src/TerminalPane";
+import { EDITOR_THEMES, type EditorTheme } from "./src/themes";
 import {
   allowsMode,
-  consumeFinderOpenQueue,
   detectRenames,
   emptySnapshot,
   migratePath,
@@ -81,8 +100,8 @@ import {
   withGitStatus,
   type Rename,
   getFileDiffPatch,
-  getInitialOpenFile,
-  getInitialWorkspaceRoot,
+  launchFromHostParams,
+  parseOpenLink,
   getPreloadedFile,
   isDirectoryPath,
   normalizeExternalFilePath,
@@ -104,8 +123,6 @@ import {
   type WorkspaceSnapshot,
 } from "./src/workspace";
 
-const DEFAULT_FONT_FAMILY = "JetBrainsMono Nerd Font Mono";
-const DEFAULT_FONT_SIZE = 13;
 
 const FONT_FAMILY_PRESETS = [
   "JetBrainsMono Nerd Font Mono",
@@ -625,11 +642,11 @@ function ThemeSwatchRow(props: {
 
 function FontSettingsDialog(props: {
   open: Signal<boolean>;
-  fontFamily: Signal<string>;
-  fontSize: Signal<number>;
+  fontFamily: Accessor<string>;
+  fontSize: Accessor<number>;
   themeId: Accessor<string>;
   theme: Accessor<EditorTheme>;
-  defaultShell: Signal<string>;
+  defaultShell: Accessor<string>;
   shells: Accessor<ShellProfile[]>;
   onSetTheme: (id: string) => void;
   onSetFamily: (family: string) => void;
@@ -1094,6 +1111,7 @@ function UnsavedChangesDialog(props: {
   theme: Accessor<EditorTheme>;
   onSaveAndProceed: (guard: PendingUnsavedGuard) => void;
   onDiscardAndProceed: (guard: PendingUnsavedGuard) => void;
+  onCancel: (guard: PendingUnsavedGuard) => void;
 }): JSX.Element {
   return (
     <If when={props.pending()}>
@@ -1105,7 +1123,7 @@ function UnsavedChangesDialog(props: {
         return (
           <Dialog
             open={true}
-            onCancel={() => props.pending.set(null)}
+            onCancel={() => props.onCancel(guard())}
             closeOnEscape
             closeOnBackdropPress
             backdropClass="bg-black/45"
@@ -1133,7 +1151,7 @@ function UnsavedChangesDialog(props: {
               <View class="flex-row items-center justify-end gap-2 pt-1">
                 <Button
                   testID="unsaved-cancel-btn"
-                  onPress={() => props.pending.set(null)}
+                  onPress={() => props.onCancel(guard())}
                   style={{ backgroundColor: props.theme().ui.sidebar }}
                   class="h-7 px-3 rounded border-none shadow-none"
                 >
@@ -1394,24 +1412,6 @@ function EmptyEditorPanel(props: {
   );
 }
 
-interface AppActions {
-  toggleSidebar: () => void;
-  toggleTerminal: () => void;
-  openFolder: () => void;
-  closeFolder: () => void;
-  openQuickOpen: () => void;
-  openCommandPalette: () => void;
-  openFontSettings: () => void;
-  adjustFontSize: (delta: number) => void;
-  resetFont: () => void;
-  saveCurrent: () => void;
-  closeCurrent: () => void;
-  toggleTheme: () => void;
-  refresh: () => void;
-  setMode: (mode: PreviewMode) => void;
-  quit: () => void;
-}
-
 const COMMAND_HANDLERS: Record<string, (actions: AppActions) => void> = {
   "configure-font": (a) => a.openFontSettings(),
   "font-size-inc": (a) => a.adjustFontSize(1),
@@ -1430,19 +1430,14 @@ const COMMAND_HANDLERS: Record<string, (actions: AppActions) => void> = {
   "mode-diff": (a) => a.setMode("diff"),
 };
 
-function setupDesktopChrome(
-  win: WindowRef,
-  actions: AppActions,
-  recentWorkspaces: Accessor<string[]>,
-  onSelectRecent: (folderPath: string) => void,
-  edited: Accessor<boolean>
-): void {
+/** The menu bar, for the whole app; each item acts on the window that is active. */
+function setupApplicationMenu(app: AppShell): void {
   if (!desktopAvailable) return;
-  effect(() => win.set({ title: windowTitle(edited()) }));
+  const on = (fn: (a: AppActions) => void) => () => app.withActive((w) => fn(w.actions));
   effect(() => {
     const recentItems = recentWorkspaces().map((ws) => ({
       label: path.basename(ws) || ws,
-      onSelect: () => onSelectRecent(ws),
+      onSelect: () => app.withActive((w) => w.openFolder(ws)),
     }));
     DesktopMenu.setApplicationMenu([
       {
@@ -1450,27 +1445,27 @@ function setupDesktopChrome(
         submenu: [
           { role: "about" },
           { type: "separator" },
-          { label: "Preferences...", shortcut: "mod+,", onSelect: () => actions.openFontSettings() },
+          { label: "Settings…", shortcut: "mod+,", onSelect: on((a) => a.openFontSettings()) },
           { type: "separator" },
           { role: "hide", shortcut: "mod+h" },
           { role: "hideOthers", shortcut: "mod+alt+h" },
           { role: "showAll" },
           { type: "separator" },
-          { label: "Quit Aed", shortcut: "mod+q", onSelect: () => actions.quit() },
+          // With a quitRequest listener the role asks first (Application.on below).
+          { role: "quit", shortcut: "mod+q" },
         ],
       },
       {
         label: "File",
         submenu: [
-          { label: "Open Folder...", shortcut: "mod+o", onSelect: () => actions.openFolder() },
-          ...(recentItems.length > 0
-            ? [{ label: "Open Recent", submenu: recentItems }]
-            : []),
-          { label: "Quick Open...", shortcut: "mod+p", onSelect: () => actions.openQuickOpen() },
+          { label: "New Window", shortcut: "mod+shift+n", onSelect: () => app.openWindow({ root: "", files: [] }) },
+          { label: "Open Folder…", shortcut: "mod+o", onSelect: on((a) => a.openFolder()) },
+          ...(recentItems.length > 0 ? [{ label: "Open Recent", submenu: recentItems }] : []),
+          { label: "Quick Open…", shortcut: "mod+p", onSelect: on((a) => a.openQuickOpen()) },
           { type: "separator" },
-          { label: "Save", shortcut: "mod+s", onSelect: () => actions.saveCurrent() },
-          { label: "Close Tab", shortcut: "mod+w", onSelect: () => actions.closeCurrent() },
-          { label: "Close Folder", shortcut: "mod+shift+w", onSelect: () => actions.closeFolder() },
+          { label: "Save", shortcut: "mod+s", onSelect: on((a) => a.saveCurrent()) },
+          { label: "Close Tab", shortcut: "mod+w", onSelect: on((a) => a.closeCurrent()) },
+          { label: "Close Folder", shortcut: "mod+shift+w", onSelect: on((a) => a.closeFolder()) },
         ],
       },
       {
@@ -1488,14 +1483,18 @@ function setupDesktopChrome(
       {
         label: "View",
         submenu: [
-          { label: "Command Palette...", shortcut: "mod+shift+p", onSelect: () => actions.openCommandPalette() },
-          { label: "Refresh Workspace", shortcut: "mod+r", onSelect: () => actions.refresh() },
+          { label: "Command Palette…", shortcut: "mod+shift+p", onSelect: on((a) => a.openCommandPalette()) },
+          { label: "Refresh Workspace", shortcut: "mod+r", onSelect: on((a) => a.refresh()) },
           { type: "separator" },
-          { label: "Toggle Sidebar", shortcut: "mod+b", onSelect: () => actions.toggleSidebar() },
-          { label: "Toggle Terminal", shortcut: "mod+j", onSelect: () => actions.toggleTerminal() },
+          { label: "Toggle Sidebar", shortcut: "mod+b", onSelect: on((a) => a.toggleSidebar()) },
+          { label: "Toggle Terminal", shortcut: "mod+j", onSelect: on((a) => a.toggleTerminal()) },
           { type: "separator" },
           { role: "toggleFullScreen", shortcut: "ctrl+mod+f" },
         ],
+      },
+      {
+        label: "Window",
+        submenu: [{ role: "minimize", shortcut: "mod+m" }, { role: "zoom" }],
       },
     ]);
   });
@@ -1554,23 +1553,26 @@ async function resolveModeFile(
   return { ...file, mode, diffPatch };
 }
 
-function bindAppShortcuts(actions: AppActions): () => void {
+/** The app's shortcuts, bound once for every window: each acts on the active one. */
+function bindAppShortcuts(app: AppShell): () => void {
+  const on = (fn: (a: AppActions) => void) => () => app.withActive((w) => fn(w.actions));
   return keymap.bind({
-    "mod+p": () => actions.openQuickOpen(),
-    "mod+k": () => actions.openQuickOpen(),
-    "mod+shift+p": () => actions.openCommandPalette(),
-    "mod+,": () => actions.openFontSettings(),
-    "mod+b": () => actions.toggleSidebar(),
-    "mod+j": () => actions.toggleTerminal(),
-    "ctrl+`": () => actions.toggleTerminal(),
-    "mod+s": () => actions.saveCurrent(),
-    "mod+w": () => actions.closeCurrent(),
-    "mod+shift+w": () => actions.closeFolder(),
-    "mod+o": () => actions.openFolder(),
-    "mod+r": () => actions.refresh(),
-    "mod+=": () => actions.adjustFontSize(1),
-    "mod+-": () => actions.adjustFontSize(-1),
-    "mod+0": () => actions.resetFont(),
+    "mod+p": on((a) => a.openQuickOpen()),
+    "mod+k": on((a) => a.openQuickOpen()),
+    "mod+shift+p": on((a) => a.openCommandPalette()),
+    "mod+,": on((a) => a.openFontSettings()),
+    "mod+b": on((a) => a.toggleSidebar()),
+    "mod+j": on((a) => a.toggleTerminal()),
+    "ctrl+`": on((a) => a.toggleTerminal()),
+    "mod+s": on((a) => a.saveCurrent()),
+    "mod+w": on((a) => a.closeCurrent()),
+    "mod+shift+w": on((a) => a.closeFolder()),
+    "mod+shift+n": () => app.openWindow({ root: "", files: [] }),
+    "mod+o": on((a) => a.openFolder()),
+    "mod+r": on((a) => a.refresh()),
+    "mod+=": () => adjustFontSize(1),
+    "mod+-": () => adjustFontSize(-1),
+    "mod+0": () => resetFontSize(),
   });
 }
 
@@ -1844,9 +1846,6 @@ function createAppActions(opts: {
   commandMode: Signal<"files" | "commands">;
   commandOpen: Signal<boolean>;
   fontDialogOpen: Signal<boolean>;
-  adjustFontSize: (delta: number) => void;
-  resetFont: () => void;
-  cycleTheme: () => void;
   activeFilePath: () => string | null;
   saveFile: (p: string) => Promise<SaveOutcome>;
   closeTab: (p: string) => void;
@@ -1876,138 +1875,22 @@ function createAppActions(opts: {
       opts.commandOpen.set(true);
     },
     openFontSettings: () => opts.fontDialogOpen.set(true),
-    adjustFontSize: opts.adjustFontSize,
-    resetFont: opts.resetFont,
+    adjustFontSize,
+    resetFont: resetFontSize,
     saveCurrent: withCurrent((p) => void opts.saveFile(p)),
     closeCurrent: withCurrent((p) => opts.closeTab(p)),
-    toggleTheme: opts.cycleTheme,
+    toggleTheme: cycleTheme,
     refresh: opts.refresh,
     setMode: (mode) => withCurrent((p) => opts.setFileMode(p, mode))(),
     quit: opts.quit,
   };
 }
 
-/**
- * Quitting (⌘Q, the palette, and through scripts/finder_bridge.m the close
- * button and system quits) asks about unsaved tabs first (I-016). `edited`
- * drives the window title's edited mark. Once the user let Aed quit, the mark
- * goes and a second request (the host's own terminate path) exits at once.
- */
-function createQuit(
-  guard: (action: GuardedAction, dirtyPaths: string[], onProceed: () => void) => void,
-  dirtyPaths: () => string[]
-): { quit: () => void; edited: Accessor<boolean> } {
-  const approved = signal(false);
-  const exit = () => runApprovedQuit((v) => approved.set(v), () => process.exit(0));
-  return {
-    quit: () => (approved() ? exit() : guard("quit", dirtyPaths(), exit)),
-    edited: computed(() => !approved() && dirtyPaths().length > 0),
-  };
-}
-
-function recordRecentWorkspace(
-  recentWorkspaces: Signal<string[]>,
-  folderPath: string
-): void {
-  if (!folderPath || folderPath === "/") return;
-  const next = [
-    folderPath,
-    ...recentWorkspaces().filter((w) => w !== folderPath),
-  ].slice(0, 5);
-  recentWorkspaces.set(next);
-  Storage.setItem("aed.recentWorkspaces", JSON.stringify(next));
-}
-
-function parseRecentWorkspaces(raw: string | null): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
-  } catch {
-    return [];
-  }
-}
-
-function resolveSavedFontSize(
-  savedSize: string | null,
-  ghosttySize?: number
-): number | null {
-  const parsed = savedSize ? Number.parseInt(savedSize, 10) : Number.NaN;
-  if (!Number.isNaN(parsed) && parsed >= 9 && parsed <= 28) return parsed;
-  return ghosttySize ? Math.round(ghosttySize) : null;
-}
-
-async function getStorageWithFallback(name: string): Promise<string | null> {
-  const primary = await Storage.getItem(`aed.${name}`);
-  if (primary !== null) return primary;
-  return Storage.getItem(`native-editor.${name}`);
-}
-
-function applySavedThemeAndFont(
-  fontFamily: Signal<string>,
-  fontSize: Signal<number>,
-  themeId: Signal<string>,
-  savedFamily: string | null,
-  savedSize: string | null,
-  savedTheme: string | null,
-  ghostty: { fontFamily?: string; fontSize?: number; theme?: string }
-): void {
-  const family = savedFamily || ghostty.fontFamily;
-  if (family) fontFamily.set(family);
-
-  const size = resolveSavedFontSize(savedSize, ghostty.fontSize);
-  if (size) fontSize.set(size);
-
-  const resolvedTheme = getThemeById(savedTheme || ghostty.theme || DEFAULT_THEME_ID);
-  themeId.set(resolvedTheme.id);
-  setColorScheme(resolvedTheme.appearance);
-}
-
-async function initUserPreferences(
-  fontFamily: Signal<string>,
-  fontSize: Signal<number>,
-  themeId: Signal<string>,
-  defaultShell: Signal<string>,
-  availableShells: Signal<ShellProfile[]>
-): Promise<void> {
-  const [savedFamily, savedSize, savedTheme, savedShell] = await Promise.all([
-    getStorageWithFallback("fontFamily"),
-    getStorageWithFallback("fontSize"),
-    getStorageWithFallback("theme"),
-    getStorageWithFallback("shell"),
-  ]);
-  applySavedThemeAndFont(
-    fontFamily,
-    fontSize,
-    themeId,
-    savedFamily,
-    savedSize,
-    savedTheme,
-    {}
-  );
-  if (savedShell) defaultShell.set(savedShell);
-
-  const env = await discoverTerminalEnvironment();
-  applySavedThemeAndFont(
-    fontFamily,
-    fontSize,
-    themeId,
-    savedFamily,
-    savedSize,
-    savedTheme,
-    env.ghostty
-  );
-  if (env.shells.length > 0) availableShells.set(env.shells);
-  const shell = savedShell || env.shells[0]?.path;
-  if (shell) defaultShell.set(shell);
-}
-
-function EditorWindow(): JSX.Element {
+/** One editor window: a folder (or none), its tabs, its terminal. */
+function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JSX.Element {
   const win = currentWindow();
-  const initialRoot = getInitialWorkspaceRoot();
+  const initialRoot = props.launch.root;
   const workspaceRoot = signal<string>(initialRoot);
-  const recentWorkspaces = signal<string[]>([]);
   const snapshot = signal<WorkspaceSnapshot>(emptySnapshot());
 
   const filterMode = signal<"all" | "changed">("all");
@@ -2029,57 +1912,9 @@ function EditorWindow(): JSX.Element {
   const commandOpen = signal<boolean>(false);
   const commandMode = signal<"files" | "commands">("files");
 
-  const fontFamily = signal<string>(DEFAULT_FONT_FAMILY);
-  const fontSize = signal<number>(DEFAULT_FONT_SIZE);
-  const themeId = signal<string>(DEFAULT_THEME_ID);
-  const activeTheme = computed(() => getThemeById(themeId()));
-  const defaultShell = signal<string>("/bin/zsh");
-  const availableShells = signal<ShellProfile[]>([
-    { name: "zsh", path: "/bin/zsh" },
-    { name: "bash", path: "/bin/bash" },
-    { name: "sh", path: "/bin/sh" },
-  ]);
   const fontDialogOpen = signal<boolean>(false);
   const pendingUnsaved = signal<PendingUnsavedGuard | null>(null);
   const openError = signal<string | null>(null);
-
-  // The saved Recent list loads before anything is recorded into it: recording
-  // into the empty start list would overwrite it with one folder.
-  const recentLoaded = getStorageWithFallback("recentWorkspaces").then((raw) =>
-    recentWorkspaces.set(parseRecentWorkspaces(raw))
-  );
-  const rememberWorkspace = (folderPath: string) =>
-    void recentLoaded.then(() => recordRecentWorkspace(recentWorkspaces, folderPath));
-
-  const setFontFamily = (next: string) => {
-    fontFamily.set(next);
-    Storage.setItem("aed.fontFamily", next);
-  };
-  const adjustFontSize = (delta: number) => {
-    const clamped = Math.max(9, Math.min(28, fontSize() + delta));
-    fontSize.set(clamped);
-    Storage.setItem("aed.fontSize", String(clamped));
-  };
-  const selectTheme = (nextId: string) => {
-    const resolved = getThemeById(nextId);
-    themeId.set(resolved.id);
-    setColorScheme(resolved.appearance);
-    Storage.setItem("aed.theme", resolved.id);
-  };
-  const cycleTheme = () => {
-    const idx = EDITOR_THEMES.findIndex((t) => t.id === themeId());
-    const next = EDITOR_THEMES[(idx + 1) % EDITOR_THEMES.length];
-    selectTheme(next.id);
-  };
-  const setShellPath = (next: string) => {
-    defaultShell.set(next);
-    Storage.setItem("aed.shell", next);
-  };
-  // Size only: the family is a separate choice (⌘0 and the Reset next to the size).
-  const resetFont = () => {
-    fontSize.set(DEFAULT_FONT_SIZE);
-    Storage.setItem("aed.fontSize", String(DEFAULT_FONT_SIZE));
-  };
 
   const openPaths: OpenPathState = { openTabs, activeFilePath, selectedPath, expandedIds, loadedFiles };
   // Only the newest scan of the folder open now lands: a slow scan of the folder
@@ -2114,11 +1949,13 @@ function EditorWindow(): JSX.Element {
   const withUnsavedGuard = (
     action: GuardedAction,
     dirtyPaths: string[],
-    onProceed: () => void
+    onProceed: () => void,
+    onCancel?: () => void
   ) => {
     const decision = decideGuard(pendingUnsaved(), dirtyPaths);
     if (decision === "run") onProceed();
-    else if (decision === "confirm") pendingUnsaved.set({ action, dirtyPaths, onProceed });
+    else if (decision === "confirm") pendingUnsaved.set({ action, dirtyPaths, onProceed, onCancel });
+    return decision;
   };
 
   const performSwitchToWorkspace = async (folderPath: string) => {
@@ -2188,6 +2025,10 @@ function EditorWindow(): JSX.Element {
     if (desktopAvailable) win.focus();
   };
 
+  const openExternalFiles = async (refs: readonly string[]) => {
+    for (const ref of refs) await openExternalFile(ref);
+  };
+
   /** The file for a tab, or null after showing why it cannot be opened. */
   const loadForTab = async (
     filePath: string,
@@ -2237,24 +2078,6 @@ function EditorWindow(): JSX.Element {
     if (file) activateLoadedTab(filePath, file);
   };
 
-  let inflightDrain: Promise<boolean> | null = null;
-  const drainFinderOpenQueue = (): Promise<boolean> => {
-    if (inflightDrain) return inflightDrain;
-    inflightDrain = (async () => {
-      try {
-        const queued = await consumeFinderOpenQueue();
-        if (queued.length === 0) return false;
-        for (const f of queued) {
-          await openExternalFile(f);
-        }
-        return true;
-      } finally {
-        inflightDrain = null;
-      }
-    })();
-    return inflightDrain;
-  };
-
   let appInitialized = false;
   effect(() => {
     if (appInitialized) return;
@@ -2265,38 +2088,9 @@ function EditorWindow(): JSX.Element {
     // (DESIGN.md 踩坑 8).
     setTimeout(() => void refresh(), 0);
     void (async () => {
-      const initFile = getInitialOpenFile();
-      if (initFile) {
-        await openExternalFile(initFile);
-      }
-      await drainFinderOpenQueue();
-      await initUserPreferences(
-        fontFamily,
-        fontSize,
-        themeId,
-        defaultShell,
-        availableShells
-      );
+      await openExternalFiles(props.launch.files);
+      await loadPreferences();
     })();
-  });
-
-  effect(() => {
-    const stopHostQueue = host.on("enqueueFinderOpen", (payload) => {
-      if (typeof payload === "string" && payload.length > 0) void openExternalFile(payload);
-    });
-    let ticks = 0;
-    const timer = setInterval(() => {
-      ticks += 1;
-      void drainFinderOpenQueue().then((claimed) => {
-        if (claimed || ticks >= 16) {
-          clearInterval(timer);
-        }
-      });
-    }, 150);
-    cleanup(() => {
-      stopHostQueue();
-      clearInterval(timer);
-    });
   });
 
   const performCloseTab = (filePath: string) => {
@@ -2337,6 +2131,7 @@ function EditorWindow(): JSX.Element {
     for (const p of guard.dirtyPaths) {
       if ((await handleSave(p)) === "failed") {
         pendingUnsaved.set(null);
+        guard.onCancel?.();
         activeFilePath.set(p);
         selectedPath.set(p);
         return;
@@ -2351,8 +2146,6 @@ function EditorWindow(): JSX.Element {
     guard.onProceed();
   };
 
-  const quitting = createQuit(withUnsavedGuard, getDirtyTabPaths);
-
   const actions = createAppActions({
     workspaceRoot: () => workspaceRoot(),
     sidebarOpen,
@@ -2362,19 +2155,47 @@ function EditorWindow(): JSX.Element {
     commandMode,
     commandOpen,
     fontDialogOpen,
-    adjustFontSize,
-    resetFont,
-    cycleTheme,
     activeFilePath: () => activeFilePath(),
     saveFile: handleSave,
     closeTab,
     refresh,
     setFileMode: handleModeChange,
-    quit: quitting.quit,
+    quit: props.app.quit,
   });
 
-  setupDesktopChrome(win, actions, recentWorkspaces, switchToWorkspace, quitting.edited);
-  cleanup(bindAppShortcuts(actions));
+  // The close button asks first about unsaved tabs. Closing the last window
+  // quits, as it did before multiple windows (nsh 0.6.1 has no quit mode).
+  win.set({ closeOnPress: false });
+  win.on("closePress", () =>
+    withUnsavedGuard("close-window", getDirtyTabPaths(), () => {
+      const last = editorWindows().length <= 1;
+      win.close();
+      if (last) quitNow();
+    })
+  );
+  win.on("focusChange", ({ focused }) => {
+    if (focused) noteWindowFocus(win.id);
+  });
+  cleanup(
+    registerWindow({
+      id: win.id,
+      mode: computed(() => deriveWindowMode(workspaceRoot(), openTabs().length)),
+      actions,
+      openFiles: openExternalFiles,
+      openFolder: switchToWorkspace,
+      dirtyPaths: getDirtyTabPaths,
+      askBeforeQuit: (onProceed, onCancel) =>
+        withUnsavedGuard("quit", getDirtyTabPaths(), onProceed, onCancel),
+      focus: () => win.focus(),
+    })
+  );
+
+  effect(() => {
+    const root = workspaceRoot();
+    const active = activeFilePath();
+    const name = root ? path.basename(root) : active ? path.basename(active) : "";
+    win.set({ title: windowTitle(name, getDirtyTabPaths().length > 0) });
+  });
 
   const leftPad = computed(() =>
     Math.max(12, desktopAvailable ? win.titleBar().left : 12)
@@ -2423,235 +2244,252 @@ function EditorWindow(): JSX.Element {
   });
 
   return (
-    <View
-      testID="app-root"
-      class="flex-1 flex-col overflow-hidden"
-      style={{ backgroundColor: activeTheme().ui.background }}
-      onFileDrop={({ uris }) => {
-        void (async () => {
-          for (const uri of uris) await openExternalFile(uri, "drop");
-        })();
-      }}
-    >
-      <WindowTitleBar
-        leftPad={leftPad}
-        root={workspaceRoot}
-        theme={activeTheme}
-        sidebarOpen={sidebarOpen}
-        terminalOpen={terminalOpen}
-        onQuickOpen={actions.openQuickOpen}
-        onToggleSidebar={actions.toggleSidebar}
-        onToggleTerminal={actions.toggleTerminal}
-      />
-
+    // `window-<id>` names this window's views in tests (`id:window-aed-2 >> id:preview-editor`).
+    <View testID={`window-${win.id}`} class="flex-1">
       <View
-        testID="main-dock"
-        class="flex-1 min-h-0 overflow-hidden"
+        testID="app-root"
+        class="flex-1 flex-col overflow-hidden"
         style={{ backgroundColor: activeTheme().ui.background }}
+        onFileDrop={({ uris }) => {
+          void (async () => {
+            for (const uri of uris) await openExternalFile(uri, "drop");
+          })();
+        }}
       >
-        <ResizablePanelGroup
-          axis="horizontal"
+        <WindowTitleBar
+          leftPad={leftPad}
+          root={workspaceRoot}
+          theme={activeTheme}
+          sidebarOpen={sidebarOpen}
+          terminalOpen={terminalOpen}
+          onQuickOpen={actions.openQuickOpen}
+          onToggleSidebar={actions.toggleSidebar}
+          onToggleTerminal={actions.toggleTerminal}
+        />
+
+        <View
+          testID="main-dock"
           class="flex-1 min-h-0 overflow-hidden"
           style={{ backgroundColor: activeTheme().ui.background }}
-          handleClass="bg-transparent hover:bg-primary/70 active:bg-primary transition-colors"
         >
-          <ResizablePanel
-            visible={sidebarOpen() && workspaceRoot().length > 0}
-            fixed
-            size={sidebarWidth()}
-            minSize={180}
-            maxSize={420}
-            onResize={({ size }) => sidebarWidth.set(Math.round(size))}
-            style={{ backgroundColor: activeTheme().ui.sidebar }}
-            class="flex-col overflow-hidden"
-          >
-            <Sidebar
-              root={workspaceRoot}
-              filterMode={filterMode}
-              treeItems={treeItems}
-              expandedIds={expandedIds}
-              selectedPath={selectedPath}
-              gitStatusMap={() => snapshot().gitStatusMap}
-              notice={() => snapshot().rootNotice}
-              theme={activeTheme}
-              onSelectFile={openFileInTab}
-            />
-          </ResizablePanel>
-
-          <ResizablePanel
-            minSize={520}
+          <ResizablePanelGroup
+            axis="horizontal"
+            class="flex-1 min-h-0 overflow-hidden"
             style={{ backgroundColor: activeTheme().ui.background }}
-            class="flex-1 flex-col min-w-0 overflow-hidden"
+            handleClass="bg-transparent hover:bg-primary/70 active:bg-primary transition-colors"
           >
-            <ResizablePanelGroup
-              axis="vertical"
-              class="flex-1 min-h-0 overflow-hidden"
-              style={{ backgroundColor: activeTheme().ui.background }}
-              handleClass="bg-transparent hover:bg-primary/70 active:bg-primary transition-colors"
+            <ResizablePanel
+              visible={sidebarOpen() && workspaceRoot().length > 0}
+              fixed
+              size={sidebarWidth()}
+              minSize={180}
+              maxSize={420}
+              onResize={({ size }) => sidebarWidth.set(Math.round(size))}
+              style={{ backgroundColor: activeTheme().ui.sidebar }}
+              class="flex-col overflow-hidden"
             >
-              <ResizablePanel
-                minSize={260}
-                style={{ backgroundColor: activeTheme().ui.background }}
-                class="flex-1 flex-col min-h-0 overflow-hidden"
-              >
-                <EditorHeader
-                  tabs={openTabs}
-                  activePath={activeFilePath}
-                  loadedFiles={loadedFiles}
-                  activeFile={activeFile}
-                  theme={activeTheme}
-                  onSelectTab={(p) => {
-                    activeFilePath.set(p);
-                    selectedPath.set(p);
-                  }}
-                  onCloseTab={closeTab}
-                  onModeChange={(m) => {
-                    const cur = activeFilePath();
-                    if (cur) handleModeChange(cur, m);
-                  }}
-                />
+              <Sidebar
+                root={workspaceRoot}
+                filterMode={filterMode}
+                treeItems={treeItems}
+                expandedIds={expandedIds}
+                selectedPath={selectedPath}
+                gitStatusMap={() => snapshot().gitStatusMap}
+                notice={() => snapshot().rootNotice}
+                theme={activeTheme}
+                onSelectFile={openFileInTab}
+              />
+            </ResizablePanel>
 
-                <View
-                  class="flex-1 min-h-0 overflow-hidden"
+            <ResizablePanel
+              minSize={520}
+              style={{ backgroundColor: activeTheme().ui.background }}
+              class="flex-1 flex-col min-w-0 overflow-hidden"
+            >
+              <ResizablePanelGroup
+                axis="vertical"
+                class="flex-1 min-h-0 overflow-hidden"
+                style={{ backgroundColor: activeTheme().ui.background }}
+                handleClass="bg-transparent hover:bg-primary/70 active:bg-primary transition-colors"
+              >
+                <ResizablePanel
+                  minSize={260}
                   style={{ backgroundColor: activeTheme().ui.background }}
+                  class="flex-1 flex-col min-h-0 overflow-hidden"
                 >
-                  <DiskConflictBanner
-                    file={activeFile}
+                  <EditorHeader
+                    tabs={openTabs}
+                    activePath={activeFilePath}
+                    loadedFiles={loadedFiles}
+                    activeFile={activeFile}
                     theme={activeTheme}
-                    onResolve={(choice) =>
-                      void resolveDiskConflict(loadedFiles, activeFilePath(), choice, workspaceRoot())
-                    }
-                  />
-                  <ErrorNotice
-                    id="open-error"
-                    message={openError}
-                    theme={activeTheme}
-                    onDismiss={() => openError.set(null)}
-                  />
-                  <FileNoticeBanner
-                    file={activeFile}
-                    theme={activeTheme}
-                    onSaveAs={(p) => void saveCopyAs(openPaths, p, workspaceRoot(), handleSave)}
-                    onClose={closeTab}
-                    onDismissSaveError={() => {
-                      const cur = activeFile();
-                      if (cur) fileStoreOf(loadedFiles).set(cur.path, { ...cur, saveError: null });
+                    onSelectTab={(p) => {
+                      activeFilePath.set(p);
+                      selectedPath.set(p);
+                    }}
+                    onCloseTab={closeTab}
+                    onModeChange={(m) => {
+                      const cur = activeFilePath();
+                      if (cur) handleModeChange(cur, m);
                     }}
                   />
-                  <If when={editorSurface() === "file"}>
-                    <PreviewPane
+
+                  <View
+                    class="flex-1 min-h-0 overflow-hidden"
+                    style={{ backgroundColor: activeTheme().ui.background }}
+                  >
+                    <DiskConflictBanner
                       file={activeFile}
-                      workspaceRoot={workspaceRoot}
-                      fontFamily={fontFamily}
-                      fontSize={fontSize}
                       theme={activeTheme}
-                      onTextChange={handleTextChange}
-                      onSave={handleSave}
-                      onModeChange={handleModeChange}
-                      onOpenRelativeLink={handleOpenRelativeLink}
-                      onCursorChange={(line, col) => {
-                        cursorLine.set(line + 1);
-                        cursorCol.set(col + 1);
+                      onResolve={(choice) =>
+                        void resolveDiskConflict(loadedFiles, activeFilePath(), choice, workspaceRoot())
+                      }
+                    />
+                    <ErrorNotice
+                      id="open-error"
+                      message={openError}
+                      theme={activeTheme}
+                      onDismiss={() => openError.set(null)}
+                    />
+                    <FileNoticeBanner
+                      file={activeFile}
+                      theme={activeTheme}
+                      onSaveAs={(p) => void saveCopyAs(openPaths, p, workspaceRoot(), handleSave)}
+                      onClose={closeTab}
+                      onDismissSaveError={() => {
+                        const cur = activeFile();
+                        if (cur) fileStoreOf(loadedFiles).set(cur.path, { ...cur, saveError: null });
                       }}
-                      reveal={pendingReveal}
-                      onRevealed={() => pendingReveal.set(null)}
                     />
-                  </If>
-                  <If when={editorSurface() === "welcome"}>
-                    <WelcomePanel
-                      recentWorkspaces={recentWorkspaces}
-                      theme={activeTheme}
-                      onSelectRecentWorkspace={switchToWorkspace}
-                    />
-                  </If>
-                  <If when={editorSurface() === "workspace-empty"}>
-                    <EmptyEditorPanel
-                      theme={activeTheme}
-                      onQuickOpen={actions.openQuickOpen}
-                      onOpenFolder={handleOpenFolder}
-                      onCloseFolder={closeWorkspace}
-                      onToggleTerminal={actions.toggleTerminal}
-                    />
-                  </If>
-                </View>
-              </ResizablePanel>
+                    <If when={editorSurface() === "file"}>
+                      <PreviewPane
+                        file={activeFile}
+                        workspaceRoot={workspaceRoot}
+                        fontFamily={fontFamily}
+                        fontSize={fontSize}
+                        theme={activeTheme}
+                        onTextChange={handleTextChange}
+                        onSave={handleSave}
+                        onModeChange={handleModeChange}
+                        onOpenRelativeLink={handleOpenRelativeLink}
+                        onCursorChange={(line, col) => {
+                          cursorLine.set(line + 1);
+                          cursorCol.set(col + 1);
+                        }}
+                        reveal={pendingReveal}
+                        onRevealed={() => pendingReveal.set(null)}
+                      />
+                    </If>
+                    <If when={editorSurface() === "welcome"}>
+                      <WelcomePanel
+                        recentWorkspaces={recentWorkspaces}
+                        theme={activeTheme}
+                        onSelectRecentWorkspace={switchToWorkspace}
+                      />
+                    </If>
+                    <If when={editorSurface() === "workspace-empty"}>
+                      <EmptyEditorPanel
+                        theme={activeTheme}
+                        onQuickOpen={actions.openQuickOpen}
+                        onOpenFolder={handleOpenFolder}
+                        onCloseFolder={closeWorkspace}
+                        onToggleTerminal={actions.toggleTerminal}
+                      />
+                    </If>
+                  </View>
+                </ResizablePanel>
 
-              <ResizablePanel
-                visible={terminalOpen()}
-                fixed
-                size={terminalHeight()}
-                minSize={120}
-                maxSize={360}
-                onResize={({ size }) => terminalHeight.set(Math.round(size))}
-                style={{ backgroundColor: activeTheme().ui.sidebar }}
-                class="flex-col overflow-hidden"
-              >
-                <TerminalPane
-                  cwd={workspaceRoot}
-                  visible={terminalOpen}
-                  fontFamily={fontFamily}
-                  fontSize={fontSize}
-                  shellPath={defaultShell}
-                  theme={activeTheme}
-                  onShellChange={setShellPath}
-                  onFileOpen={openFileInTab}
-                />
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          </ResizablePanel>
-        </ResizablePanelGroup>
+                <ResizablePanel
+                  visible={terminalOpen()}
+                  fixed
+                  size={terminalHeight()}
+                  minSize={120}
+                  maxSize={360}
+                  onResize={({ size }) => terminalHeight.set(Math.round(size))}
+                  style={{ backgroundColor: activeTheme().ui.sidebar }}
+                  class="flex-col overflow-hidden"
+                >
+                  <TerminalPane
+                    cwd={workspaceRoot}
+                    visible={terminalOpen}
+                    fontFamily={fontFamily}
+                    fontSize={fontSize}
+                    shellPath={defaultShell}
+                    theme={activeTheme}
+                    onShellChange={setDefaultShell}
+                    onFileOpen={openFileInTab}
+                  />
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </View>
+
+        <StatusBar
+          root={workspaceRoot}
+          branch={() => snapshot().branch}
+          changedCount={changedCount}
+          activeFile={activeFile}
+          line={cursorLine}
+          col={cursorCol}
+          theme={activeTheme}
+        />
+
+        <FontSettingsDialog
+          open={fontDialogOpen}
+          fontFamily={fontFamily}
+          fontSize={fontSize}
+          themeId={themeId}
+          theme={activeTheme}
+          defaultShell={defaultShell}
+          shells={availableShells}
+          onSetTheme={selectTheme}
+          onSetFamily={setFontFamily}
+          onAdjustSize={adjustFontSize}
+          onSetShell={setDefaultShell}
+          onReset={resetFontSize}
+        />
+
+        <UnsavedChangesDialog
+          pending={pendingUnsaved}
+          theme={activeTheme}
+          onSaveAndProceed={handleSaveAndProceed}
+          onDiscardAndProceed={handleDiscardAndProceed}
+          onCancel={(guard) => {
+            pendingUnsaved.set(null);
+            guard.onCancel?.();
+          }}
+        />
+
+        <CommandPalette
+          open={commandOpen}
+          mode={commandMode}
+          root={workspaceRoot}
+          fileItems={paletteFileItems}
+          commandItems={() => builtInCommands}
+          theme={activeTheme}
+          onSelectFile={(p) => {
+            if (p.startsWith("recent:")) {
+              switchToWorkspace(p.slice(7));
+            } else {
+              openFileInTab(p);
+            }
+          }}
+          onRunCommand={(cmdId) => COMMAND_HANDLERS[cmdId]?.(actions)}
+        />
       </View>
-
-      <StatusBar
-        root={workspaceRoot}
-        branch={() => snapshot().branch}
-        changedCount={changedCount}
-        activeFile={activeFile}
-        line={cursorLine}
-        col={cursorCol}
-        theme={activeTheme}
-      />
-
-      <FontSettingsDialog
-        open={fontDialogOpen}
-        fontFamily={fontFamily}
-        fontSize={fontSize}
-        themeId={themeId}
-        theme={activeTheme}
-        defaultShell={defaultShell}
-        shells={availableShells}
-        onSetTheme={selectTheme}
-        onSetFamily={setFontFamily}
-        onAdjustSize={adjustFontSize}
-        onSetShell={setShellPath}
-        onReset={resetFont}
-      />
-
-      <UnsavedChangesDialog
-        pending={pendingUnsaved}
-        theme={activeTheme}
-        onSaveAndProceed={handleSaveAndProceed}
-        onDiscardAndProceed={handleDiscardAndProceed}
-      />
-
-      <CommandPalette
-        open={commandOpen}
-        mode={commandMode}
-        root={workspaceRoot}
-        fileItems={paletteFileItems}
-        commandItems={() => builtInCommands}
-        theme={activeTheme}
-        onSelectFile={(p) => {
-          if (p.startsWith("recent:")) {
-            switchToWorkspace(p.slice(7));
-          } else {
-            openFileInTab(p);
-          }
-        }}
-        onRunCommand={(cmdId) => COMMAND_HANDLERS[cmdId]?.(actions)}
-      />
     </View>
   );
+}
+
+/**
+ * Quit, with nothing more to ask. `aed.quitting` goes first to an embedding
+ * host, which a packaged Aed has none of: headless `nsh test` (0.6.1) carries
+ * out no `Application.quit()`, so the tests read this post (DESIGN.md 踩坑 16).
+ */
+function quitNow(): void {
+  host.post("aed.quitting");
+  if (desktopAvailable) Application.quit();
 }
 
 /** Every editor window's size, minimum and title bar (DESIGN.md「界面设计语言」). */
@@ -2663,15 +2501,106 @@ const EDITOR_WINDOW_OPTIONS = {
   restoreBounds: true,
 } as const;
 
+/** What a window asks of the app as a whole. */
+interface AppShell {
+  /** Run `fn` on the window menu items and shortcuts act on, when one is open. */
+  withActive: (fn: (w: EditorWindowHandle) => void) => void;
+  openWindow: (launch: WindowLaunch) => void;
+  /** Ask each window about its unsaved tabs, then quit (⌘Q, the Dock, logout, the palette). */
+  quit: () => void;
+}
+
 /**
- * The first window. Not `"main"`: headless `nsh test` (0.6.1) holds that id
- * already and shows nothing in a second window under it; and its size is set
- * here, not in nsh.json `window`, which headless runs leave out (DESIGN.md 踩坑 16).
+ * What each reference of an external open names: a folder, or a file (one
+ * that names nothing too, so its window says it could not be opened). With
+ * `folders: "refuse"` (an `aed://open` link, which anything may send) folders
+ * are left out: opening one runs git there.
+ */
+async function resolveExternalTargets(
+  refs: readonly string[],
+  folders: "open" | "refuse"
+): Promise<ExternalTarget[]> {
+  const targets: ExternalTarget[] = [];
+  for (const ref of refs) {
+    const found = await resolveExternalFileReference(ref);
+    const isFolder = found !== null && (await isDirectoryPath(found.path));
+    if (!isFolder) targets.push({ kind: "file", ref });
+    else if (folders === "open") targets.push({ kind: "folder", path: found.path });
+    else console.warn(`aed://open names a folder, not opened: ${found.path}`);
+  }
+  return targets;
+}
+
+/**
+ * Open what the system hands Aed: files and folders from Finder and Open With
+ * (`openFiles`), or the file references of an `aed://open` link, in the
+ * windows `planExternalOpen` picks (DESIGN.md「窗口与外部打开」).
+ */
+async function openFromOutside(
+  app: AppShell,
+  refs: readonly string[],
+  folders: "open" | "refuse"
+): Promise<void> {
+  const targets = await resolveExternalTargets(refs, folders);
+  const open = editorWindows();
+  const placements = planExternalOpen(
+    open.map((w) => ({ id: w.id, mode: w.mode() })),
+    activeWindow(focusedWindow()?.id ?? null)?.id ?? null,
+    targets
+  );
+  for (const { window, launch } of placements) {
+    const target = open.find((w) => w.id === window);
+    if (!target) {
+      app.openWindow(launch);
+    } else if (launch.root) {
+      target.openFolder(launch.root);
+      target.focus();
+    } else {
+      await target.openFiles(launch.files);
+    }
+  }
+}
+
+/**
+ * The app: its windows, the menu bar and shortcuts they share, quitting and
+ * what the system opens with Aed. The first window is `aed`, not `"main"`:
+ * headless `nsh test` (0.6.1) holds that id already and shows nothing in a
+ * second window under it; its size is set here, not in nsh.json `window`,
+ * which headless runs leave out (DESIGN.md 踩坑 16).
  */
 function App(): JSX.Element {
+  const app: AppShell = {
+    withActive: (fn) => {
+      const w = activeWindow(focusedWindow()?.id ?? null);
+      if (w) fn(w);
+    },
+    openWindow: (launch) => {
+      Window.open(() => <EditorWindow launch={launch} app={app} />, {
+        id: nextWindowId(),
+        ...EDITOR_WINDOW_OPTIONS,
+      });
+    },
+    quit: () =>
+      askEachWindowThenQuit(editorWindows(), {
+        quit: quitNow,
+        cancel: () => Application.cancelQuitRequest(),
+      }),
+  };
+  if (desktopAvailable) {
+    // Logout, restart and shutdown ask about unsaved tabs too.
+    Application.setQuitRequestOptions({ system: true });
+    Application.on("quitRequest", app.quit);
+    Application.on("openFiles", ({ paths }) => void openFromOutside(app, paths, "open"));
+  }
+  UrlScheme.on("open", ({ url }) => {
+    const refs = parseOpenLink(url);
+    if (refs) void openFromOutside(app, refs, "refuse");
+  });
+  setupApplicationMenu(app);
+  cleanup(bindAppShortcuts(app));
   return (
     <Window id="aed" {...EDITOR_WINDOW_OPTIONS}>
-      {() => <EditorWindow />}
+      {() => <EditorWindow launch={launchFromHostParams()} app={app} />}
     </Window>
   );
 }

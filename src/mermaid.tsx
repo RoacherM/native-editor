@@ -3,6 +3,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import {
+  cleanup,
   Clipboard,
   colorScheme,
   computed,
@@ -64,6 +65,12 @@ const pendingQueue: PendingJob[] = [];
 const activeJobs = new Map<number, PendingJob>();
 
 const workerHtmlSignal = signal<string>("");
+/**
+ * The renderer hosts mounted, one per window, oldest first. Only the first
+ * shows the worker WebView; when its window closes, the next one takes over
+ * and the jobs of the old worker go back to the queue (`requeueOrphanedJobs`).
+ */
+const rendererHosts = signal<readonly symbol[]>([]);
 let activeWebViewRef: WebViewRef | null = null;
 let workerReady = false;
 let jobCounter = 0;
@@ -634,8 +641,12 @@ export function requestMermaidRender(
 
 /** Hidden offscreen WebView host that executes Mermaid layout and PNG rasterization on demand. */
 export function MermaidRendererHost(): JSX.Element {
+  const me = Symbol("mermaid-host");
+  let mine: WebViewRef | null = null;
+  rendererHosts.set([...rendererHosts(), me]);
+  cleanup(() => rendererHosts.set(rendererHosts().filter((h) => h !== me)));
   return (
-    <If when={workerHtmlSignal().length > 0}>
+    <If when={rendererHosts()[0] === me && workerHtmlSignal().length > 0}>
       <View
         style={{
           position: "absolute",
@@ -649,11 +660,20 @@ export function MermaidRendererHost(): JSX.Element {
       >
         <WebView
           ref={(r) => {
-            activeWebViewRef = r;
-            if (!r) {
+            // Another window's host may have taken over already: only the
+            // WebView that is the worker now hands its jobs back.
+            if (r) {
+              mine = r;
+              activeWebViewRef = r;
+              workerReady = false; // until this page says `ready`
+              return;
+            }
+            if (activeWebViewRef === mine) {
+              activeWebViewRef = null;
               workerReady = false;
               requeueOrphanedJobs(activeJobs, pendingQueue);
             }
+            mine = null;
           }}
           html={workerHtmlSignal()}
           onMessage={({ data }) => handleWorkerMessage(data)}

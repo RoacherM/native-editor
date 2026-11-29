@@ -20,6 +20,7 @@ import {
   parseTableData,
   probeImageDimensions,
 } from "./classify";
+import type { WindowLaunch } from "./windows";
 
 export type GitStatusCode = "M" | "A" | "D" | "U" | "R";
 
@@ -155,7 +156,7 @@ export function canSaveFile(file: LoadedFile): boolean {
 export const NOT_UTF8_NOTICE = "Not UTF-8 — opened read-only";
 
 /**
- * Files above this size are never read whole (DESIGN.md「文件大小上限」): nsh's
+ * Files above this size are never read whole (DESIGN.md「文件预览与 Mermaid 渲染契约」): nsh's
  * `writeFile` takes at most 8 MiB, so a larger file could not be saved anyway.
  */
 const MAX_EDITABLE_BYTES = 8 * 1024 * 1024;
@@ -213,22 +214,9 @@ function decodeFileText(
 }
 
 // DESIGN.md「术语与边界」
-/** Aed's per-user cache directory; `scripts/aed_paths.h` computes the same path. */
+/** Aed's per-user cache directory (Quick Look previews; WebKit keeps its caches here too). */
 export function aedCacheDir(): string {
   return path.join(os.homedir(), "Library", "Caches", "dev.byronwayne.aed");
-}
-
-/** A queue entry the native writers (`aed_paths.h`) publish; `.<seq>.tmp` files are still being written. */
-const QUEUE_ENTRY = /^(\d+)\.path$/;
-let queueLock: Promise<void> = Promise.resolve();
-
-function withQueueLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = queueLock.then(fn, fn);
-  queueLock = next.then(
-    () => undefined,
-    () => undefined
-  );
-  return next;
 }
 
 /** A place in a file: `line` and `column` count from 1; 0 when the reference names none. */
@@ -309,75 +297,40 @@ export async function resolveExternalFileReference(raw: string): Promise<FileLoc
   return null;
 }
 
-/** `host.params[paramKey]`, else the first of `envNames` that is set, else "". */
-function readHostOrEnvParam(paramKey: string, ...envNames: string[]): string {
-  const fromHost = host?.params?.[paramKey];
-  if (typeof fromHost === "string" && fromHost.length > 0) return fromHost;
-  return envNames.map((name) => process.env[name]).find((v) => v && v.length > 0) ?? "";
-}
-
-/** The file reference this window was started to open (Finder, the CLI launcher), unresolved. */
-export function getInitialOpenFile(): string | null {
-  const raw = readHostOrEnvParam("openFile", "AED_OPEN_FILE", "NATIVE_EDITOR_OPEN_FILE");
-  return raw.trim().length > 0 ? raw : null;
+/** `host.params[key]` when it is a non-empty string (the tests and an embedding app set them), else "". */
+function hostParam(key: string): string {
+  const value = host?.params?.[key];
+  return typeof value === "string" && value.trim().length > 0 ? value : "";
 }
 
 /**
- * This process's own queue directory (`AED_OPEN_QUEUE`, set by the native
- * bridge from its pid), or null when unset or not `<cache>/open-<number>`.
+ * What the first window opens with: `host.params.workspaceRoot` and
+ * `host.params.openFile`. A packaged Aed has neither and starts on the
+ * welcome page; files and folders from Finder come through `openFiles`.
  */
-export function resolveFinderQueueDir(): string | null {
-  const raw = readHostOrEnvParam("openQueue", "AED_OPEN_QUEUE");
-  const name = path.basename(raw);
-  // The native side builds it from $HOME as set (`/Users/x/` gives `//Library`).
-  const inCache = path.normalize(path.dirname(raw)) === path.normalize(aedCacheDir());
-  return inCache && /^open-\d+$/.test(name) ? raw : null;
+export function launchFromHostParams(): WindowLaunch {
+  const openFile = hostParam("openFile");
+  return { root: hostParam("workspaceRoot"), files: openFile ? [openFile] : [] };
 }
 
-/** Read and delete one queue entry; only a regular file counts (a symlink is removed, never followed). */
-async function takeQueueEntry(entryPath: string): Promise<string> {
+/**
+ * The file references an `aed://open?ref=<ref>&ref=…` link names, in order
+ * (`scripts/aed` builds them for `path:line:col`). Each must be an absolute
+ * path or a `file://` URL. Null for any other link: another host, path or
+ * scheme, or a link with no usable reference.
+ */
+export function parseOpenLink(url: string): string[] | null {
+  let parsed: URL;
   try {
-    const stat = await fs.lstat(entryPath);
-    return stat.isFile() ? new TextDecoder().decode(await fs.readFile(entryPath)) : "";
+    parsed = new URL(url);
   } catch {
-    return "";
-  } finally {
-    await fs.unlink(entryPath).catch(() => undefined);
+    return null;
   }
-}
-
-/** Read and delete the references queued for this window, in the order they were queued. */
-export async function consumeFinderOpenQueue(): Promise<string[]> {
-  const dir = resolveFinderQueueDir();
-  if (!dir) return [];
-  return withQueueLock(async () => {
-    let names: string[];
-    try {
-      if (!(await fs.lstat(dir)).isDirectory()) return [];
-      names = await fs.readdir(dir);
-    } catch {
-      return [];
-    }
-    const entries = names
-      .map((name) => QUEUE_ENTRY.exec(name))
-      .filter((m): m is RegExpExecArray => m !== null)
-      .sort((a, b) => Number(a[1]) - Number(b[1]));
-    const refs: string[] = [];
-    for (const [name] of entries) {
-      const ref = await takeQueueEntry(path.join(dir, name));
-      if (ref) refs.push(ref);
-    }
-    return refs;
-  });
-}
-
-/** Resolve initial workspace root from host.params.workspaceRoot or process.env.AED_ROOT (or legacy NATIVE_EDITOR_ROOT); returns "" on clean launch or loose file launch so $HOME, /, or parent folders are never auto-scanned. */
-export function getInitialWorkspaceRoot(): string {
-  return readHostOrEnvParam(
-    "workspaceRoot",
-    "AED_ROOT",
-    "NATIVE_EDITOR_ROOT"
-  );
+  if (parsed.protocol !== "aed:" || parsed.hostname !== "open") return null;
+  const refs = parsed.searchParams
+    .getAll("ref")
+    .filter((ref) => ref.startsWith("/") || ref.startsWith("file://"));
+  return refs.length > 0 ? refs : null;
 }
 
 /** Check whether a path on disk is a directory. */

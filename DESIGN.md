@@ -1,19 +1,19 @@
 ---
 title: Aed 架构与模块契约
-description: 基于 Native Shell (nsh 0.3.0) 的 macOS 原生多格式预览器、代码编辑器与内置 PTY 终端（Aed — Another Editor）架构、持久化契约与实测踩坑记录。
+description: 基于 Native Shell (nsh 0.6.1) 的 macOS 原生多格式预览器、代码编辑器与内置 PTY 终端（Aed — Another Editor）架构、持久化契约与实测踩坑记录。
 ---
 
 # Aed 架构与模块契约
 
 ## 术语与边界
 
-Aed（Another Editor）是基于 `nsh 0.3.0`（纯 TSX `--template ts`）构建的轻量级 macOS 原生文件预览器、编辑器与终端工作区。
+Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建的轻量级 macOS 原生文件预览器、编辑器与终端工作区。
 
 - **拥有边界**：
   - 工作区目录扫描（深度 ≤ 4，单目录上限 200 项，先去掉忽略项再截断；读不了的目录、超深目录与被截断的目录在文件树里各有一行说明，不显示成空目录）、Git 变更状态解析（`git status --porcelain=v1 -z -uall`）与单文件 Diff 预览。
   - 10 类文件路由与渲染：`code`、`markdown`、`mermaid`、`html`、`table`（CSV/TSV/JSONL）、`diff`、`image`（PNG/JPG/GIF/WebP/AVIF/SVG）、`video`、`audio`、`quicklook`（PDF）、`binary`（4 KB Hex + ASCII）。
   - 内置多标签真 TTY 终端（xterm.js 6.0.0 跑在 WebView 里，`python3` `pty.fork()` 帧协议桥接）与本机 Ghostty 字体/Shell 自动探测。
-  - macOS Finder 双击/拖拽打开文件桥接（`libFinderBridge.dylib` + `launcher.c`）与 UTI 默认处理程序注册（`set_default_handlers.m`）。
+  - 一个进程里的多个窗口（`<Window>` / `Window.open`）、Finder 与「打开方式」打开文件（`nsh.json` `fileTypes` + `Application.on("openFiles")`）、`aed://open` 链接带行列打开（`schemes` + `UrlScheme`，命令行 `scripts/aed`）、退出与关窗前的未保存确认（`quitRequest` / `closePress`），见「窗口与外部打开」。可选的 UTI 默认处理程序注册（`set_default_handlers.m`）。
 - **不拥有边界**：不做插件市场/扩展宿主，不做 LSP 语言服务器客户端，不自带网络后端服务。
 
 ### 进程权限白名单（`nsh.json` `capabilities.process.execute`）
@@ -37,16 +37,16 @@ Aed（Another Editor）是基于 `nsh 0.3.0`（纯 TSX `--template ts`）构建�
 | `Storage` 键 | `aed.fontSize` | 字号（`9`–`28` 整数字符串）；未设置时回退旧键 `native-editor.fontSize`，非法值回退 Ghostty 字号或 `13` |
 | `Storage` 键 | `aed.theme` | 主题 ID（8 套内置主题，默认 `industrial-paper`）；未设置时回退旧键 `native-editor.theme`，未知 ID 回退默认主题 |
 | `Storage` 键 | `aed.shell` | 默认 Shell 绝对路径（如 `/bin/zsh`）；未设置时回退旧键 `native-editor.shell` |
-| `Storage` 键 | `aed.recentWorkspaces` | JSON 字符串数组（最多保留最近 5 个显式打开的非 `/` 工作区目录，单独打开外部文件不写入）；未设置时回退旧键 `native-editor.recentWorkspaces`，解析失败回退 `[]`。App 启动时先读入已存列表，之后的记录（`AED_ROOT` 启动目录、切换目录）都排在读取之后（`rememberWorkspace`），不会用空列表覆盖它（I-017） |
-| 环境变量 / Host 参数 | `AED_ROOT` / `NATIVE_EDITOR_ROOT` / `host.params.workspaceRoot` | 启动时初始工作区目录；均未设置时返回 `""`（直接展示 `WelcomePanel` 开屏页并列出 `Recent` 历史工作区供点击打开，绝不自动进入旧工作区或扫 `$HOME`、`/`） |
-| 环境变量 / Host 参数 | `AED_OPEN_FILE` / `NATIVE_EDITOR_OPEN_FILE` / `host.params.openFile` | 启动时直接以无文件树（`workspaceRoot = ""`）独立窗口打开的第一个文件。值可以带 `:line(:col)` 后缀（`launcher` 解析出行列时附上），由 `resolveExternalFileReference()` 先按原样找文件，找不到才剥后缀并跳到该行（不写入历史工作区）。`launcher` 启动时先清掉继承来的 `AED_OPEN_FILE` / `AED_ROOT` / `AED_OPEN_QUEUE` / `NATIVE_EDITOR_*`，只按本次参数重新设置（Aed 内置终端里的 Shell 和 `finder_bridge.m` 的 `open -n` 都会继承当前窗口的值） |
-| 窗口标题标记（JS → 原生） | 标题以 ` — Edited` 结尾（`src/session.ts` `EDITED_TITLE_SUFFIX` / `windowTitle`，即 `Aed — Edited`） | JS 告诉 `finder_bridge.m`「有未保存修改」的唯一通道：有脏 Tab 时 App 把窗口标题设为 `Aed — Edited`，否则 `Aed`；用户同意退出后立即去掉标记，下一轮事件循环再 `process.exit`（`src/session.ts` `runApprovedQuit`，让新标题先生效）；`process.exit` 抛错，或 `QUIT_SETTLE_MS`（2 秒）后进程仍在（宿主取消了退出），标记按脏 Tab 恢复，保护重新生效。原生 → JS 不另设通道：原生选中 App 自己的 ⌘Q 菜单项（`Quit Aed`，`keyEquivalent` 为 `q` + Command 且 action 不是 `terminate:`）。两边的字面量必须一致（`App.test.tsx` › the window title carries the edited mark scripts/finder_bridge.m reads）。旧版 dylib 不读标题、新版 dylib 遇到不带标记的旧 JS 都按宿主原行为退出，没有兼容负担 |
-| 环境变量 / Host 参数 | `AED_OPEN_QUEUE` / `host.params.openQueue` | 本进程的 Finder 队列目录，`launcher` 在 `execv` 前设置，`libFinderBridge.dylib` 构造函数按 `getpid()` 重算并覆盖（不信任传入值）；`nsh.json` `process.env` 白名单需含此名。App 只接受形如 `<缓存目录>/open-<数字>` 的值（`resolveFinderQueueDir`，两边先 `path.normalize`：原生按 `$HOME` 原样拼接，`/Users/x/` 会得到 `//Library`），否则不读队列。`host.params.openQueue` 只供测试注入 |
-| 每用户缓存目录 | `~/Library/Caches/dev.byronwayne.aed/`（`0700`） | Aed 自己的临时文件都放这里（`aedCacheDir()` / `scripts/aed_paths.h`）。原生代码用 `O_NOFOLLOW\|O_DIRECTORY` 打开后 `fstat` 校验：必须是真目录（不是符号链接）、属于当前用户，权限不是 `0700` 就改成 `0700`，否则放弃写入。App 侧 `fs/promises` 没有 `mode` / `chmod`，只在其下 `mkdir` 出 `ql/`，靠 `~/Library` 本身是 `0700`。WebKit 也把 Aed 的网页缓存放在同一目录的 `WebKit/` 下，两者互不干扰 |
-| Finder 队列 | `<缓存目录>/open-<pid>/<seq>.path` | 每个 Aed 进程一个目录，每个待打开路径一个文件（原样路径字节，无换行）。写入方先用 `O_CREAT\|O_EXCL\|O_NOFOLLOW`、`0600` 建 `.<seq>.tmp`，写完再 `renameatx_np(RENAME_EXCL)` 成 `<seq>.path`，所以读方看不到半截文件。写入方：`launcher`（命令行第 2 个起的文件）、`finder_bridge.m`（冷启动阶段收到的 AppleEvent，一批文件全部写入）。读方：`consumeFinderOpenQueue()` 只认 `<数字>.path`，按数字（不是字典序）排序，逐个 `lstat`：普通文件读出内容，其它（符号链接等）不读，两者都删除（`unlink` 只删链接本身）；`.<seq>.tmp` 不碰。`launcher` 启动时清空本 pid 的旧目录，并删除进程已不存在的 `open-<pid>` 目录（是符号链接时只删链接） |
+| `Storage` 键 | `aed.recentWorkspaces` | JSON 字符串数组（最多保留最近 5 个显式打开的非 `/` 工作区目录，单独打开外部文件不写入）；未设置时回退旧键 `native-editor.recentWorkspaces`，解析失败回退 `[]`。所有窗口共用一份（`src/preferences.ts`）：先读入已存列表，之后的记录（启动目录、切换目录）都排在读取之后（`rememberWorkspace`），不会用空列表覆盖它（I-017） |
+| Host 参数 | `host.params.workspaceRoot` | 第一个窗口的初始工作区目录（`launchFromHostParams`），供测试与嵌入宿主用；未设置时为 `""`（展示 `WelcomePanel` 开屏页并列出 `Recent` 供点击打开，绝不自动进入旧工作区或扫 `$HOME`、`/`）。打包的 Aed 没有宿主参数。`AED_ROOT` / `NATIVE_EDITOR_ROOT` 环境变量随 `launcher.c` 一起删除（只有它设置过），`nsh.json` `process.env` 白名单不再含 `AED_*` |
+| Host 参数 | `host.params.openFile` | 第一个窗口启动时以无文件树（`workspaceRoot = ""`）方式打开的文件引用，可带 `:line(:col)` / `#L` 后缀，由 `resolveExternalFileReference()` 先按原样找文件，找不到才剥后缀并跳到该行（不写入 Recent）。`AED_OPEN_FILE` / `NATIVE_EDITOR_OPEN_FILE` 同上删除 |
+| URL scheme | `aed://open?ref=<引用>&ref=…` | 外部带行列打开文件的唯一入口（`nsh.json` `schemes: ["aed"]`，`UrlScheme.on("open")` → `parseOpenLink`）。`ref` 是 URL 编码的绝对路径或 `file://` URL，可带 `:line(:col)` / `#L`；相对路径与其它 host / scheme 一律不认。一个链接里的文件作为同一批打开（同一窗口的多个 Tab）。**链接不打开文件夹**：任何网页或程序都能发 `aed://`，而打开文件夹会在那里跑 `git status`（仓库配置可让 git 执行命令），所以文件夹只走 Finder / `open -a Aed`。写入方：`scripts/aed`。改格式要同时改两边 |
+| 每用户缓存目录 | `~/Library/Caches/dev.byronwayne.aed/` | Aed 自己的临时文件都放这里（`aedCacheDir()`）。App 侧 `fs/promises` 没有 `mode` / `chmod`，只在其下 `mkdir` 出 `ql/`，靠 `~/Library` 本身是 `0700`。WebKit 也把 Aed 的网页缓存放在同一目录的 `WebKit/` 下，两者互不干扰。I-018 的原生写入方（`aed_paths.h` 的 `O_NOFOLLOW` 校验）已随 Finder 队列删除 |
+| 旧 Finder 队列 | `<缓存目录>/open-<pid>/` | 已废弃：`launcher` / `finder_bridge.m` 删除后没有写入方，App 也不再读。升级后可能留下空目录或少量 `<seq>.path`，内容只是路径，不影响新版本，可以手动删除 |
 | QuickLook 临时图 | `<缓存目录>/ql/<随机 UUID>.png` | `generateQuickLookUrl()` 让 `sips` 把 PDF 首页写成 PNG，读进内存转成 `blob:` URL 后立即删除 PNG（`sips` 失败也删）。内存里每个文件只留最新版本（`mtimeMs:size`）的 URL，新版本生成后 `revokeObjectURL` 旧的 |
 | Mermaid bundle | 无磁盘缓存 | `loadMermaidBundleJs()` 每个进程直接从 VS Code / Cursor / Antigravity 扩展目录提取一次，结果只缓存在内存（没找到不缓存，下次渲染器启动再找） |
 | 宿主事件（仅测试） | `aed.terminal.page` | `TerminalPane` 的测试通道：数据是一条终端页面消息（同 `window.nsh.postMessage` 的 JSON 对象，`tab` 缺省为当前 Tab），按页面发来的同一条路径校验和处理；第一次收到时打开纯文本镜像 `id:terminal-mirror`（最新 14 行）。打包宿主不发送；与 `aed.preview.eval` 同级。I-019 新增，无旧版本兼容问题 |
+| 宿主 post（仅测试） | `aed.quitting` | App 确定退出时（`quitNow`）先 `host.post("aed.quitting")` 再 `Application.quit()`。打包的 Aed 没有嵌入宿主，post 直接丢弃；无头 `nsh test`（0.6.1）不执行 `Application.quit()`，测试用 `app.host.posts()` 读这条判断「已退出」（踩坑 16） |
 
 **旧 `/tmp` 路径（I-018 起废弃）**：`/tmp/aed-open.queue`、`/tmp/aed-ql/`、`/tmp/aed-mermaid/` 不再读也不再写。`/tmp` 所有人可写，其他本机用户可以预先放好符号链接或伪造内容，所以 Aed 也不去删除它们（删除本身会跟随别人放的链接）。升级后旧文件留在原处，用户可以手动 `rm`。新旧版本同时运行时互不影响：旧版本仍读写 `/tmp`，新版本只用每用户缓存目录。
 
@@ -79,13 +79,15 @@ Aed（Another Editor）是基于 `nsh 0.3.0`（纯 TSX `--template ts`）构建�
 
 | 文件 | 核心导出 | 职责边界 |
 |---|---|---|
-| `App.tsx` | `App` (mount root) | 顶层信号状态、可拖拽分栏（水平 `Sidebar` + 垂直 `PreviewPane`/`TerminalPane`）、快捷键、Finder 队列轮询、Preferences 弹窗 |
+| `App.tsx` | `App` (mount root), `EditorWindow` | `App`：全 App 共用的菜单栏与快捷键（作用于当前窗口）、`quitRequest` / `openFiles` / `aed://` 分发（`openFromOutside`）、新窗口（`Window.open`）。`EditorWindow`：一个窗口的信号状态、可拖拽分栏（水平 `Sidebar` + 垂直 `PreviewPane`/`TerminalPane`）、关窗确认、窗口标题、Preferences 弹窗 |
+| `src/windows.ts` | `registerWindow`, `activeWindow`, `noteWindowFocus`, `editorWindows`, `nextWindowId`, `planExternalOpen`, `askEachWindowThenQuit`, `AppActions`, `WindowLaunch` | 打开的窗口登记表；菜单与快捷键作用于哪个窗口；外部打开的一批文件 / 文件夹去哪个窗口（纯函数）；退出前逐个窗口问未保存。见「窗口与外部打开」 |
+| `src/preferences.ts` | `fontFamily`, `fontSize`, `themeId`, `activeTheme`, `defaultShell`, `availableShells`, `recentWorkspaces` 及其 setter、`rememberWorkspace`, `loadPreferences`, `parseRecentWorkspaces` | 所有窗口共用的偏好（`Storage` `aed.*` 键）：信号只归本模块，窗口读 accessor、经 setter 改，一个窗口换主题所有窗口跟着变；`loadPreferences` 整个 App 只读一次 |
 | `src/session.ts` | `WINDOW_TRANSITIONS`, `deriveWindowMode`, `deriveEditorSurface`, `planWorkspaceIntent`, `externalOpenKeepsTree`, `decideGuard`, `unsavedQuestion`, `nextActiveAfterClose`, `canToggleSidebar`, `serialize` | 窗口会话状态机的纯规则（无 I/O）：窗口模式、编辑区显示内容、工作区打开/关闭计划、外部文件是否保留文件树、未保存确认框（含按动作区分的问句）与关 Tab 后的激活项；`serialize` 让一个异步任务的运行不重叠（磁盘比对用它）。见「状态机清单」 |
 | `src/saving.ts` | `saveInStore`, `settleSavedCopy`, `describeFailure` | 一个 Tab 的保存规则，store 与写盘函数由 App 传入（可无 I/O 测试）：只存脏且可保存的副本、写入期间的输入不丢、关掉的 Tab 不写回、失败记在副本上不抛错。见「状态机清单」#4 |
-| `src/classify.ts` | `classifyFile`, `parseTableData`, `formatHexDump`, `probeImageDimensions`, `normalizeMachOBuildVersion`, `generateQuickLookUrl`, `createBlobUrl` | 纯文件类型判定（扩展名 + 前 4 KB `\0` 探测）、CSV/TSV/JSONL 解析、4 KB 十六进制格式化、PNG/GIF/SVG 尺寸探测、Mach-O `LC_BUILD_VERSION` 最低系统版本归一化、PDF `sips` 缩略图生成 |
-| `src/workspace.ts` | `getInitialWorkspaceRoot`, `getInitialOpenFile`, `aedCacheDir`, `resolveFinderQueueDir`, `consumeFinderOpenQueue`, `externalFileCandidates`, `resolveExternalFileReference`, `normalizeExternalFilePath`, `scanWorkspace`, `loadFile`, `getPreloadedFile`, `warmWorkspaceFiles`, `readDiskStamp`, `isBehindDisk`, `hasChangedOnDisk`, `reloadFromDisk`, `reloadIfChangedOnDisk`, `saveFileText`, `getFileDiffPatch`, `pickWorkspaceFolder`, `isDirectoryPath` | 工作区并发文件树与 Git 状态扫描、小文件后台预热缓存（`≤ 256 KB`）、外部文件引用解析（先按原样找文件，找不到才剥 `:line:col` / `#L` 并带上行列；`file://[localhost]` 百分号解码）、目录与普通文件区分、文件按需加载（音视频只 `stat` 不全量读入内存）、保存回写、`osascript` 选目录 |
+| `src/classify.ts` | `classifyFile`, `parseTableData`, `formatHexDump`, `probeImageDimensions`, `generateQuickLookUrl`, `createBlobUrl` | 纯文件类型判定（扩展名 + 前 4 KB `\0` 探测）、CSV/TSV/JSONL 解析、4 KB 十六进制格式化、PNG/GIF/SVG 尺寸探测、PDF `sips` 缩略图生成 |
+| `src/workspace.ts` | `launchFromHostParams`, `parseOpenLink`, `aedCacheDir`, `externalFileCandidates`, `resolveExternalFileReference`, `normalizeExternalFilePath`, `scanWorkspace`, `loadFile`, `getPreloadedFile`, `warmWorkspaceFiles`, `readDiskStamp`, `isBehindDisk`, `hasChangedOnDisk`, `reloadFromDisk`, `reloadIfChangedOnDisk`, `saveFileText`, `getFileDiffPatch`, `pickWorkspaceFolder`, `isDirectoryPath` | 第一个窗口的宿主参数、`aed://open` 链接解析、工作区并发文件树与 Git 状态扫描、小文件后台预热缓存（`≤ 256 KB`）、外部文件引用解析（先按原样找文件，找不到才剥 `:line:col` / `#L` 并带上行列；`file://[localhost]` 百分号解码）、目录与普通文件区分、文件按需加载（音视频只 `stat` 不全量读入内存）、保存回写、`osascript` 选目录 |
 | `src/PreviewPane.tsx` | `PreviewPane`, `formatMediaMeta`, `withPreviewCsp` | 各 `FileKind` 的视图切换（`preview` / `source` / `diff`）、外部打开带行列时移动光标（`reveal`）、`.html` 预览加 CSP 并关闭页面 JS、代码编辑器内联查找（`Cmd+F`）、表格排序、图片缩放（`25%`–`400%`）与棋盘格背景切换 |
-| `src/mermaid.tsx` | `MermaidRendererHost`, `MermaidDiagramBlock`, `detectMermaidKind`, `preprocessMermaidCode`, `requestMermaidRender`, `loadMermaidBundleJs`, `buildMermaidConfig`, `rememberRender` | 按需延迟初始化的隐藏离屏 `WebView`（1280×900）运行 Mermaid 布局、将 `<foreignObject>` 内联为原生 SVG `<text>` 并光栅化为 2x Retina PNG `blob:` URL；`buildMermaidConfig` 是两条 Mermaid 渲染路径共用的主题配置工厂 |
+| `src/mermaid.tsx` | `MermaidRendererHost`, `MermaidDiagramBlock`, `detectMermaidKind`, `preprocessMermaidCode`, `requestMermaidRender`, `loadMermaidBundleJs`, `buildMermaidConfig`, `rememberRender` | 按需延迟初始化的隐藏离屏 `WebView`（1280×900）运行 Mermaid 布局、将 `<foreignObject>` 内联为原生 SVG `<text>` 并光栅化为 2x Retina PNG `blob:` URL；`buildMermaidConfig` 是两条 Mermaid 渲染路径共用的主题配置工厂。每个窗口挂一个 `MermaidRendererHost`，只有最早的那个挂 WebView；它的窗口关掉时下一个接手，旧 WebView 的在途任务回到队首 |
 | `src/markdownPage.ts` | `buildPreviewShellHtml`, `buildPreviewThemeCss`, `classifyPreviewLink`, `resolvePreviewImagePath`, `imageMimeForPath`, `parsePreviewMessage`, `handlePreviewMessage`, `isExternalOrHashUrl`, `resolveRelativeLink` | Markdown 预览的纯协议/路径/主题逻辑（无 I/O）：严格 CSP 壳页、主题化阅读排版与 TOC CSS、链接与图片路径安全分类、页面上行消息校验与路由 |
 | `src/MarkdownPreview.tsx` | `MarkdownPreview` | Markdown WebView 的 I/O 外壳：注入运行时与 `render`/`setTheme`/`setImages` 载荷、图片按 `classify` MIME 读为 `data:`（≤20 MB）、`openUrl`/已解析路径回传、进程内滚动记忆、测试调试通道 |
 | `vendor/markdown/` | `entry.mjs`, `page.mjs`, `build.mjs`, `package.json`, `bun.lock`, `THIRD_PARTY_NOTICES.txt` | 固定版本的第三方运行时源码（markdown-it 插件组 + KaTeX + hljs + github-markdown-css + DOMPurify），仅由 `scripts/build-markdown-vendor.sh` 构建为 `src/markdownVendor.generated.ts` |
@@ -100,7 +102,7 @@ Aed（Another Editor）是基于 `nsh 0.3.0`（纯 TSX `--template ts`）构建�
 
 ## 状态机清单
 
-Aed 的行为由下面 14 个状态机决定。「显式」表示状态与转移写在一处并有测试；「隐式」表示状态散在信号或模块变量里。改其中任何一个时，先改这张表。
+Aed 的行为由下面 14 个状态机决定（#8 是多窗口后新的外部打开分发，原 Finder 队列已删除）。「显式」表示状态与转移写在一处并有测试；「隐式」表示状态散在信号或模块变量里。改其中任何一个时，先改这张表。
 
 ### 窗口会话（显式，`src/session.ts`）
 
@@ -115,9 +117,9 @@ Aed 的行为由下面 14 个状态机决定。「显式」表示状态与转移
 转移表是 `WINDOW_TRANSITIONS`（`Record<模式, Record<事件, 模式>>`）。加模式或事件不补表，`nsh check` 报错；`App.test.tsx` › every WINDOW_TRANSITIONS cell matches the rules App.tsx runs 用 App 调用的同一组函数重放每一格。规则：
 
 - **重新打开当前目录**（`⌘O` 选同一目录、`Open Recent` 当前项、拖入当前目录）只刷新，保留 Tab（`planWorkspaceIntent` → `refresh`）。
-- **拖入文件**（`drop-file`）表示「在这里打开」：不论文件在不在当前工作区内，都作为 Tab 打开，模式不变（有工作区则保留文件树）。**外部点击**（`click-file`：Finder / Herdr / `AED_OPEN_FILE`）一律进 `loose`，保持 I-007 规则。两者由 `externalOpenKeepsTree(origin)` 区分。
-- **未保存确认框**只有两态：空闲、确认中。确认中时，新的受保护操作（关 Tab、`⌘⇧W`、切换工作区）直接丢弃（`decideGuard` → `busy`），不能替换用户正在回答的那个请求。问句按动作区分（`UnsavedGuard.action` → `unsavedQuestion`）：关 Tab「before closing?」、关文件夹「before closing the folder?」、切换文件夹「before opening another folder?」、退出「before quitting?」。选 `Save` 时任一文件保存失败：关掉确认框、不执行动作，切到那个 Tab，由它的保存失败横幅说明原因。
-- **退出**（I-016）：`⌘Q` 是 App 自己的菜单项 `Quit Aed`（不再用 `role: "quit"`），命令面板 `File: Quit Aed` 走同一个 `actions.quit()`（`createQuit`）：有脏 Tab 先过未保存确认框，放行后 `process.exit(0)`。窗口红色关闭按钮与系统退出（Dock、注销、`osascript quit`）由 `finder_bridge.m` 在标题带 ` — Edited` 时转成选中 `Quit Aed`（见「Finder 桥接与打包流水线」）。用户放行后标记立即去掉，之后再来的退出请求（宿主自己的 terminate 路径）不再询问。
+- **拖入文件**（`drop-file`）表示「在这里打开」：不论文件在不在当前工作区内，都作为 Tab 打开，模式不变（有工作区则保留文件树）。**外部点击**（`click-file`：Finder、「打开方式」、`aed://open`）一律进 `loose`，保持 I-007 规则；窗口正显示文件夹或文件时，外部点击开一个新窗口，见「窗口与外部打开」。两者由 `externalOpenKeepsTree(origin)` 区分。
+- **未保存确认框**只有两态：空闲、确认中。确认中时，新的受保护操作（关 Tab、`⌘⇧W`、切换工作区、关窗、退出）直接丢弃（`decideGuard` → `busy`），不能替换用户正在回答的那个请求。问句按动作区分（`UnsavedGuard.action` → `unsavedQuestion`）：关 Tab「before closing?」、关文件夹「before closing the folder?」、切换文件夹「before opening another folder?」、关窗「before closing the window?」、退出「before quitting?」。选 `Save` 时任一文件保存失败：关掉确认框、不执行动作（退出则按取消处理），切到那个 Tab，由它的保存失败横幅说明原因。`Cancel`、Esc、点背景都走 `UnsavedGuard.onCancel`。
+- **退出与关窗**（I-016）：见「窗口与外部打开」。
 - 关 Tab 后激活剩下的最后一个 Tab，文件树选中项同步（`nextActiveAfterClose`），所以再点同一文件能重新打开。
 
 ### 其它状态机
@@ -129,13 +131,13 @@ Aed 的行为由下面 14 个状态机决定。「显式」表示状态与转移
 | 4 | 单个 Tab | 加载中 → 干净 ⇄ 脏 → 关闭；保存：空闲 → 写入中 → 已保存 / 失败（`saveError`）；只读（`readOnly`）；模式 `preview` / `source` / `diff` | `LoadedFile.dirty` / `.mode` / `.saveError` / `.readOnly`，`loadedFiles`；保存规则 `src/saving.ts` `saveInStore` | 半显式。关 Tab 时从 `loadedFiles` 删除；从 `All` 再打开时退出 `diff`。**保存**只在 `dirty` 且 `canSaveFile`（非不透明类型、非只读）时写盘，`⌘S`、菜单、命令面板与确认框走同一条路。写完后按当时 store 里的副本收尾（`settleSavedCopy`）：写入期间又输入的保留最新文本并保持 `dirty`，模式保留；期间关掉的 Tab 不写回。写盘失败把「`Could not save <path>: <原因>`」记在副本上，编辑区上方出现 `id:save-error-banner`（`Dismiss` 关掉），Tab 保持 `dirty`，下次保存成功时清除；`saveInStore` 从不抛错。**打开失败**（文件不存在、读不了；文件树、`⌘P`、Markdown 链接、拖入、Finder 点击都一样）在编辑区上方显示 `id:open-error-banner`「`Could not open <文件名>: <原因>`」（`Dismiss` 关掉，下次打开成功时清除），不再静默；外部点击先读文件再清文件树，打不开时窗口保持原样。**模式**：不透明类型（`isOpaqueFile`：图片（SVG 除外）、PDF/Office、音视频、二进制）只有预览（`allowsMode`），命令面板、模式按钮、`Changed` 列表打开都切不到 `source` / `diff`。切 `diff` 拉补丁期间的输入保留，期间关掉的 Tab 不写回 |
 | 5 | Mermaid 渲染进程 | 未启动 → 读 bundle → WebView 挂载 → `ready` → 卸载；每次启动是新的一代（`workerGeneration`） | `src/mermaid.tsx` 模块变量 | 半显式。WebView 卸载时，在途任务回到队首（`requeueOrphanedJobs`）。每个渲染任务 20 秒（`RENDER_TIMEOUT_MS`）无回复即失败，图表块显示错误而不是一直空白。任务记下它等的是哪一代；超时时只有当它等的正是当前这一代，才丢弃渲染器（`planJobTimeout`）：`ready` 之后卡死的渲染器也会被换掉，而旧任务的超时不会杀掉正在启动的新渲染器。丢弃时这一代作废，晚到的旧 bundle 不会把它复活。注：bundle 缺失且断网时 CDN 脚本加载失败，`load` 仍触发、`ready` 仍到达，渲染会很快报错；超时兜底的是请求卡住与渲染无回复 |
 | 6 | 单个 Mermaid 块 | 渲染中 / 已渲染 / 出错 | `MermaidDiagramBlock` 信号，`followLatest` | 半显式。源码、主题或字体一变就回到「渲染中」（旧图撤下，显示 `id:mermaid-loading`），只有最新一次请求的结果（或错误）落地，慢的旧渲染晚到也丢弃 |
-| 7 | 冷启动 | 先读 Recent（之后才记入启动目录）；两路并行：扫描初始目录（`refresh`）；打开初始文件 → 读 Finder 队列 → 读偏好 → 读 Ghostty 后再套一次主题 | `App` `appInitialized`、`recentLoaded` | 隐式，只跑一次 |
-| 8 | Finder 队列 | 轮询中（150ms，最多 16 次）/ 已取到 / 停止；同一时刻只有一次读取 | `drainFinderOpenQueue` `inflightDrain` | 隐式，正常 |
+| 7 | 窗口启动 | 先读 Recent（之后才记入启动目录）；两路并行：扫描初始目录（`refresh`）；打开 `WindowLaunch.files` → 读偏好（整个 App 一次，`loadPreferences`）→ 读 Ghostty 后再套一次主题 | `EditorWindow` `appInitialized`；`src/preferences.ts` `recentLoaded` / `loading` | 隐式，每个窗口跑一次 |
+| 8 | 外部打开分发 | 收到一批（`openFiles` / `aed://open`）→ 逐个解析（文件 / 文件夹 / 找不到）→ 按 `planExternalOpen` 放进窗口 | `App.tsx` `openFromOutside`；`src/windows.ts` `planExternalOpen` | 显式，纯函数有测试。见「窗口与外部打开」 |
 | 9 | 终端会话 | 未启动 → 启动中（输入排队）→ 运行（未用 / 已用）→ 退出；关最后一个 Tab 立即重开 | `src/TerminalPane.tsx` `TerminalModel.sessions`、`PtySession.cwd` / `.used` / `.gate` / `.exitCode` | 半显式。面板第一次显示时才挂载终端 WebView 并启动 Shell（启动时没有隐藏的登录 Shell，也不起 WebKit 进程）；之后 WebView 不再卸载。已结束的 Tab 里按任意键（终端应答除外）当场启动一个新 Shell。启动中输入先排队（`createInputGate`）：Shell 第一次输出后安静 200 毫秒（`SHELL_QUIET_MS`）或满 3 秒（`SHELL_READY_MAX_MS`）才放行；终端应答（`isTerminalReport`：DA、光标位置、焦点、颜色查询等）不排队、直接写给发问的程序。「用过」由页面 `input` 消息判定，终端应答不算。没用过的 Shell 跟随打开的目录（`shouldFollowCwd`、`followFolder`）；用过的保留目录与进程。换 Shell：偏好设置改默认 Shell 时只换没用过的 Tab（`adoptShell`）；下拉框里选 Shell，当前 Tab 没用过就换掉，用过就在新 Tab 里开这个 Shell（`pickShell`），用过的会话从不被杀。重启后旧 Shell 迟到的输出与 `exit` 不再进入新会话（`readBridge` / `endSession` 只认当前会话）。退出行写 `[<标题>] session ended (exit <码>)`，码来自桥的 `X` 帧 |
 | 10 | 浮层 | 命令面板（关 / `files` / `commands`）、偏好设置、查找栏 | `commandOpen` + `commandMode`、`fontDialogOpen`、`findOpen` / `findShown` | 隐式。查找栏属于编辑器：只在编辑器视图上显示（切到预览类 Tab 时隐藏，回来再显示）；`⌘F` 只在编辑器有焦点时打开（终端、预览里按不打开），显示时 `⌘F` 关闭；查找框里按 Esc 关闭；关闭后焦点回到编辑器 |
 | 11 | 文件树视图 | `all` / `changed`，展开项，选中项 | `filterMode`、`expandedIds`、`selectedPath`；扫描结果 `snapshot` | 隐式。切换或关闭工作区时一起重置。扫描只认最新一次，且发起时的根目录仍是当前目录（`refresh` 的 `scanGeneration` 与根目录比对）：旧目录的慢扫描结束后不会覆盖新目录的文件树、Git 徽章、`⌘P` 列表和分支。`Changed` 列表含 git 报 `D`、磁盘上已没有的文件（排在最后），点开显示它被删掉的 diff。外部改名时跟着迁移（见 #14） |
-| 12 | 窗口最小尺寸 | 正常 / 已纠正 | `lastEnforcedKey` | 隐式，正常 |
-| 13 | 偏好设置 | 默认值 → 已存值 → Ghostty 补齐 | `initUserPreferences` | 隐式，正常 |
+| 12 | 窗口与关窗 | 打开 → 关窗确认中 → 已关；最后一个窗口关掉时退出 | `EditorWindow` `closePress`；`src/windows.ts` 登记表 | 半显式。最小尺寸 `760×520` 是窗口自己的 `minSize`（AppKit 管），不再在 JS 里纠正 |
+| 13 | 偏好设置 | 默认值 → 已存值 → Ghostty 补齐 | `src/preferences.ts` `loadPreferences` | 隐式，正常。所有窗口共用 |
 | 14 | 工作区与磁盘一致性 | 未变 / 目录变了（重扫）/ 只有 Git 变了 / 根目录不可用 | App `createWorkspaceDiskCheck`、`watchWorkspaceDisk`、`followRenames`；`src/workspace.ts` `readFolderStamps`、`detectRenames`、`withGitStatus`；`WorkspaceSnapshot.rootNotice` | 显式（I-014）。`nsh 0.4.0` 的 `fs/promises` 没有 `watch`，所以轮询：窗口 `active` 期间每 2 秒（`WORKSPACE_POLL_MS`）`stat` 一遍根目录和**已展开目录**的 `mtimeMs`（子项增删改名会改目录 mtime），有变化就整棵重扫（`refresh`），否则只跑一次 `git status` 并在结果变了时更新徽章与 `Changed` 列表（`withGitStatus`，不重扫）。比对不重叠（`serialize`），内部吞掉异常，下一次轮询再试。回到窗口（`lifecycle()` 再次变成 `active`）立即重扫一次。每次重扫（轮询、`⌘R`、保存后）与上一次同一根目录的扫描比对：同一父目录下恰好走了一个、来了一个同类条目即视为改名，`expandedIds`、`selectedPath`、`openTabs`、`activeFilePath` 与 `loadedFiles` 里该路径及其下的 key 一起迁移（`migratePath`），跨目录移动与多项同时变化不猜。根目录读不了时文件树换成一行说明（`id:workspace-notice`：`This folder was moved or deleted.` 或 `Cannot read this folder`），打开的 Tab 留着，各自显示 #3 的已移走横幅。重扫只认最新一次（`refresh` 的 `scanGeneration` 与根目录比对，见 #11），较早发起的重扫结束后直接丢弃 |
 
 ---
@@ -190,28 +192,23 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 
 ---
 
-## Finder 桥接与打包流水线
+## 窗口与外部打开
 
-`nsh package --target macos` 生成的基础 Runner 默认不处理 macOS Finder 的 `application:openFile:` / `application:openFiles:` / `application:openURLs:` 事件，也不解析命令行传入的文件路径。`scripts/package-macos.sh` 通过 3 个原生组件补齐完整桌面体验：
+`nsh 0.6.1` 起这些都由 NSH 自己的 API 完成，`.app` 里只有 `nsh package` 生成的 runner，没有 Aed 自己的原生代码（之前的 `launcher.c` / `finder_bridge.m` 见「试过不做的方案」）。
 
-1. **`scripts/launcher.c`（主可执行文件 `Contents/MacOS/Aed`）**：
-   - 原 `Aed` 二进制被重命名为 `AedCore`。
-   - `launcher` 解析命令行参数：`file://[localhost]/…` 做百分号解码（`%00` 不解码），`#L<line>[C<col>]` 一律当片段；路径先按原样 `realpath`，存在就不剥任何后缀（文件可以叫 `notes:12`），不存在才剥 `#L<line>` / `:line(:col)` 再试，剥出的行列以 `:line:col` 附在路径后交给 App 跳转。有文件参数时文件优先：第 1 个写入 `AED_OPEN_FILE`（清除 `AED_ROOT` / `NATIVE_EDITOR_ROOT`），第 2 个起写入本进程自己的队列 `open-<pid>`（`execv` 后 pid 不变），同一个窗口全部作为 Tab 打开；没有文件参数时第 1 个目录写入 `AED_ROOT`。随后设置 `DYLD_INSERT_LIBRARIES=@executable_path/libFinderBridge.dylib` 并 `execv("AedCore")`。
-2. **`scripts/finder_bridge.m`（`libFinderBridge.dylib`）**：
-   - 在 `__attribute__((constructor))` 初始化时**立即调用 `unsetenv("DYLD_INSERT_LIBRARIES")`**（防止用户在内置终端里运行的子进程继承该环境变量导致崩溃或告警）。
-   - Method Swizzle `NSApplication setDelegate:` 并通过 `setOrReplaceMethod` 向宿主 Delegate 注入或覆盖 `application:openFile:`、`application:openFiles:`、`application:openURLs:` 与 `windowWillResize:toSize:`：
-     - 一次打开事件（Finder 里选中 N 个文件）是一批：所有文件进同一个窗口作为 Tab，每个文件夹各开一个窗口。
-     - **冷启动首个外部目标**（`NSApplicationDidFinishLaunching` 前及完成后 `1.5s` 内且未通过 `--args` 指定初始目标）：这一批文件全部写入本进程队列 `open-<pid>`（没有文件时写第 1 个文件夹）并唤醒当前窗口，由 `App.tsx` 以无文件树独立模式（`workspaceRoot = ""`）直接展示；
-     - **运行中再次点击外部文件**：调用一次 `/usr/bin/open -n <Aed.app> --args <path1> <path2> …` 拉起一个全新的独立 Aed 窗口进程（不带左侧文件树），由它的 `launcher` 按上条分发，并在 AppKit 层锁定窗口最小尺寸为 `760 × 520`（`setContentMinSize:` / `setMinSize:`）。
-   - **退出保护（I-016，文件末尾独立的一段，自带 `constructor`，不改上面的代码）**：在 `NSApplicationDidFinishLaunching` / `NSWindowDidBecomeKey` 时给宿主窗口 Delegate 的 `windowShouldClose:` 与 App Delegate 的 `applicationShouldTerminate:` 各挂一次钩子（保存原实现，各类只挂一次）。窗口标题以 ` — Edited` 结尾时：关闭按钮返回 `NO`、系统退出返回 `NSTerminateCancel`，并在下一轮 run loop 选中 App 的 `Quit Aed` 菜单项，由 JS 弹未保存确认框；标题不带标记、或菜单里找不到该项时，调用宿主原实现，行为与以前相同。菜单项在下一轮 run loop 重新查找后再触发（App 可能在此期间重建菜单）。**JS 无响应兜底**：上次转交后 4 秒内（`AED_QUIT_RETRY_SECONDS`）又来一次关闭或退出、标题仍带标记时，弹原生 `NSAlert`「Quit Aed without saving?」（`Cancel` / `Quit Anyway`），选 `Quit Anyway` 走宿主原实现，避免页面卡死时只能强制退出。无头测试测不到原生部分，需要 `--target macos` 或打包后手测。
-3. **`scripts/set_default_handlers.m`**：
-   - 先通过 `LSCopyDefaultRoleHandlerForContentType` 查询当前默认打开程序，已绑定 `dev.byronwayne.aed` 的 UTI 直接跳过（避免重复触发 macOS `CoreServicesUIAgent` 确认弹窗），并对 UTI 去重、过滤未声明的 `dyn.*` 动态 UTI。
-   - 默认仅注册 8 个核心文档与数据 UTI（Markdown、Mermaid、JSONL、JSON、CSV、TSV、Plain Text、Diff/Patch）；传入 `--all` 时额外注册常用源码 UTI，也可直接传入指定扩展名（如 `set_default_handlers yaml toml`）。
-   - 只在用户要求时运行：`sh scripts/package-macos.sh --set-default`，或 DMG 里的 `Install & Set Default.command`（I-018 前首次安装会自动运行，不问用户就接管默认文本编辑器）。`install.sh` 目前仍在每次安装后运行它，并提示「set as default document editor」。
-   - `Info.plist` 的 `CFBundleDocumentTypes`：文本、源码、Markdown、JSON、CSV 等具体类型为 `Editor` / `Default`；`public.data`（任意文件）单独一组，为 `Viewer` / `Alternate`，只让 Aed 出现在「打开方式」里，不声明自己是所有文件的默认编辑器。
-4. **跨版本 macOS 兼容性锁定（`LSMinimumSystemVersion = 11.0` + `LC_BUILD_VERSION` `minos = 11.0.0`）**：
-   - `scripts/package-macos.sh` 统一设置 `MACOSX_DEPLOYMENT_TARGET=11.0` 并为所有 `clang` 编译命令传 `-mmacosx-version-min=11.0`，同时将 `Info.plist` 的 `LSMinimumSystemVersion` 设为 `"11.0"`，并将 `Contents/MacOS/` 下全部 Mach-O 二进制的 `LC_BUILD_VERSION`（`cmd = 0x32`）归一化为 `minos = 11.0.0`、`sdk = 14.0.0`。
-   - `install.sh` 在用户机器落盘 `/Applications/Aed.app` 后，同样执行 `Info.plist` 与 Mach-O `LC_BUILD_VERSION` 归一化及本机 `codesign --force --deep --sign -` 重签名，再调用 `lsregister -f` 刷新 LaunchServices 缓存，确保在 macOS 11+ 全系列 Apple Silicon 系统上 `open /Applications/Aed.app` 均不会触发 `-10825`（`kLSIncompatibleSystemVersionErr`）。
+- **一个进程，多个窗口**（`App.tsx`、`src/windows.ts`）。第一个窗口是 `<Window id="aed">`，之后的用 `Window.open` 开，id 依次为 `aed-2`、`aed-3`……（`nextWindowId`）。所有窗口共用窗口选项 `EDITOR_WINDOW_OPTIONS`（`1280×800`，`minSize` `760×520`，隐藏标题栏，`restoreBounds`）。每个窗口的 `EditorWindow` 有自己的工作区、Tab、终端；偏好与 Recent 是全 App 一份（`src/preferences.ts`）。窗口挂载时把自己登记进 `src/windows.ts`（`registerWindow`，卸载时注销），获得焦点时记下（`noteWindowFocus`）。
+- **菜单栏与快捷键只有一份**，作用于「当前窗口」（`activeWindow`）：有焦点的那个，否则最后一个有过焦点的，否则最新的。只认 Aed 登记过的窗口（无头测试有一个宿主窗口 `"main"`，`focusedWindow()` 可能是它）。File 菜单有 `New Window`（`⌘⇧N`），另有标准 Window 菜单（`minimize` / `zoom`）。
+- **外部打开**：Finder 双击、拖到 Dock 图标、「打开方式」走 `nsh.json` `fileTypes` → `Application.on("openFiles")`（绝对路径，冷启动的那批也会补发）；命令行带行列走 `aed://open` 链接（见「术语与边界」URL scheme）。两条都进 `openFromOutside`：逐个解析引用（`resolveExternalFileReference`），再由 `planExternalOpen` 决定去处——一批里的文件作为同一窗口的 Tab 一起打开（无文件树，I-007），每个文件夹单独一个窗口；正显示开屏页（`home`）的窗口接下第一份（优先当前窗口），其余开新窗口。找不到的引用照样当文件处理，由它所在的窗口显示「Could not open」。链接里的文件夹不打开（只记一条 `console.warn`）。拖到窗口上的文件仍按「窗口会话」的 `drop-file` 在本窗口打开。
+- **关窗**：窗口 `closeOnPress: false`，红色关闭按钮触发 `closePress` → 有脏 Tab 先问「before closing the window?」→ `win.close()`。关掉的是最后一个 Aed 窗口时随即退出（`quitNow`），与多窗口之前「关窗即退出」一致（`nsh 0.6.1` 没有 `setQuitMode`，网站文档里的 `lastWindowClosed` 是更新的版本）。
+- **退出**：菜单 `{ role: "quit" }`（`⌘Q`）、Dock 的「退出」、命令面板 `File: Quit Aed`，以及 `setQuitRequestOptions({ system: true })` 打开后的注销 / 重启 / 关机，都到 `Application.on("quitRequest")` → `askEachWindowThenQuit`：有脏 Tab 的窗口逐个提到前面问「before quitting?」，全部放行才 `Application.quit()`；任何一个 `Cancel`（或那个窗口已经有确认框）就 `Application.cancelQuitRequest()`。系统请求 110 秒没回答由 NSH 自动取消。
+- 窗口标题是文件夹名，没有文件夹时是当前文件名，都没有时是 `Aed`；有脏 Tab 时加 ` — Edited`（`windowTitle`）。只给人看，没有程序读它。
+
+## 打包与安装
+
+- `nsh package --target macos` 生成 `.nsh/out/Aed.app`，`Info.plist` 由 `nsh.json` 生成：`fileTypes` → `CFBundleDocumentTypes`（文本 / 源码 / 文档一组 `Editor`，`public.data` 与 `public.folder` 各一组 `Viewer`；`nsh 0.6.1` 一律写 `LSHandlerRank = Alternate`，所以安装不会让 Aed 抢任何类型的默认程序），`schemes` → `CFBundleURLTypes`（`aed`），`macos.infoPlist` → 两个自定义 UTI（`dev.byronwayne.aed.mermaid`、`dev.byronwayne.aed.jsonl`）。最低系统版本是 NSH runner 自己的 `14.0`。有维护者证书时 `--sign`（NSH 随之开 Hardened Runtime），否则 ad hoc。
+- `scripts/package-macos.sh`：`nsh check` → `nsh test` → `nsh package` → 装到 `/Applications/Aed.app` 并 `lsregister -f` → 写 ZIP 与 DMG。`--set-default` 时临时编译并运行 `scripts/set_default_handlers.m`：先查当前默认程序，已是 `dev.byronwayne.aed` 的跳过（避免重复触发系统确认弹窗）；默认只注册 8 个核心文档与数据 UTI（Markdown、Mermaid、JSONL、JSON、CSV、TSV、Plain Text、Diff/Patch），`--all` 加常用源码 UTI，也可传扩展名。它不再放进 `.app`。
+- `install.sh`：下载最新 Release，装到 `/Applications`，`xattr -cr` 清掉下载隔离（ad hoc 签名），`lsregister -f`。不改签名、不改二进制、不改默认程序（I-018）。
+- 命令行：`scripts/aed`（链接到 `PATH` 里任意目录）。文件（可带 `:line:col` / `#L`）拼成一个 `aed://open` 链接交给 `open`，文件夹逐个 `open -a Aed`。
 
 ---
 
@@ -224,12 +221,12 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 | 色面分区，不画线 | 标题栏（`32pt`）、标签栏（`36pt`）、面包屑栏（`28pt`）、侧栏（`240pt`）、编辑区、终端栏（`32pt`）、状态栏（`24pt`）与 Mermaid 容器全部对齐 `4px` 网格并靠底色深浅（`background` / `sidebar` / `card`）区分；不加 `border-b` / `border-t` / 标签间竖线。浮层（下拉、命令面板、设置弹窗、底部浮动控制条）用阴影，不用描边 | `App.tsx`、`src/Sidebar.tsx`、`src/TerminalPane.tsx`、`src/PreviewPane.tsx`、`src/mermaid.tsx` |
 | 只有一个强调色 | `ui.accent`（信号红）只标「当前」：编辑器与终端活动标签顶部 `2px` 条、未保存圆点、光标、拖拽分隔条、Recent 序号、音频图标与选中勾号。文件类型徽章一律跟随 `ui.mutedForeground`，不按扩展名上彩虹色；Mermaid 渲染器直接注入当前主题 `ui` 色板，消除默认黄/紫底色 | `TabItem`、`TermTabChip`、`src/icons.tsx` `FileBadge`、`src/mermaid.tsx` |
 | 状态栏是一块只读实色 | `ui.statusBar` / `ui.statusBarForeground`（Industrial Paper 上为墨色底、纸色字）；未设置时回退 `sidebar` / `mutedForeground`。左侧仅在当前工作区确属 Git 仓库时显示分支名，右侧仅显示当前文件只读元数据（路径、大小、行列或媒体尺寸），不放刷新或主题/字体切换按钮以免在终端输入区与窗口底边误触 | `StatusBar` |
-| 欢迎页是一张海报 | 3 个平面：右侧红色拱形、左下墨色块（纯粹几何色块，不放「Open Folder」文字或按钮以免破坏海报感或误触系统选目录弹窗）、两者交界处的石色 1/4 圆。标题 `Aed` 采用 `Helvetica Neue` 粗体、紧字距单行展示；标签采用 Sentence case（`Recent`）。窗口最小尺寸锁定为 `760×520pt`（`MIN_WINDOW_WIDTH` / `MIN_WINDOW_HEIGHT` + AppKit `NSWindow.minSize`），`posterGrid()` 对画布尺寸施加 `520×380pt` 结构下限并按列宽与顶栏净空约束字号，保证标题绝不拆词折行、文字不压到色块上 | `App.tsx` `PosterFields` / `WelcomePanel`、`scripts/finder_bridge.m` |
+| 欢迎页是一张海报 | 3 个平面：右侧红色拱形、左下墨色块（纯粹几何色块，不放「Open Folder」文字或按钮以免破坏海报感或误触系统选目录弹窗）、两者交界处的石色 1/4 圆。标题 `Aed` 采用 `Helvetica Neue` 粗体、紧字距单行展示；标签采用 Sentence case（`Recent`）。窗口最小尺寸锁定为 `760×520pt`（`EDITOR_WINDOW_OPTIONS.minSize`，AppKit 管），`posterGrid()` 对画布尺寸施加 `520×380pt` 结构下限并按列宽与顶栏净空约束字号，保证标题绝不拆词折行、文字不压到色块上 | `App.tsx` `PosterFields` / `WelcomePanel`、`EDITOR_WINDOW_OPTIONS` |
 | 颜色跟随主题重绘 | `Canvas` 只在 `draw` 内读到的 signal 变化时重绘，所以主题色必须在 `draw` 里读（`Icon` 的 `tint` 与 `AppLogo` 的 `ink` / `accent` 均支持传 accessor） | `src/icons.tsx` `Icon` / `AppLogo` |
 | 预览阅读排版与 TOC 强调 | Markdown 预览遵循同一套规则：阅读栏 `860px` 居中、4px 网格、无阴影/渐变；标题为 `foreground` 600 无彩色，标题下与表格用 `--border` 发丝线；行内代码 `card` 底、代码块 `sidebar` 底 + `editorFont`；引用/GFM Alerts 用 `2px` 左侧条（note→`syntax.property`、tip→`syntax.string`、important→`syntax.type`、warning→`syntax.number`、caution→`ui.accent`）；链接下划线用 `border`，悬停才升 `accent`；TOC（视口 ≥1120px 且 ≥2 个 H1–H3 才显示）唯一强调用法是当前小节 `foreground` + `2px accent` 左条 | `src/markdownPage.ts` `buildPreviewThemeCss` |
 | 只有图标的按钮有名字 | 每个只画图标的按钮都设 `accessibilityLabel`（读屏与测试的 `label:` 选择器用它）：Tab 关闭「Close <文件名>」、标题栏「Toggle sidebar」/「Toggle terminal」、侧栏「Show all files」/「Show changed files」、偏好设置「Close preferences」、图片 / PDF / Mermaid 缩放「Zoom out」/「Zoom in」、终端「New terminal tab」。新加图标按钮时同时补上并加进 `App.test.tsx` › every icon-only button has an accessible name。悬停提示（`tooltip`）尚未加，待视觉方向确定后统一做 | `App.tsx`、`src/Sidebar.tsx`、`src/PreviewPane.tsx`、`src/mermaid.tsx`、`src/TerminalPane.tsx` |
 
-**为什么 `nsh.json` 的 `theme.cssVars` 也是 Industrial**：`nsh 0.3.0` 的 TS 应用不能在运行时改 design tokens（`set_tokens` 只在 Rust 侧暴露，`~/.nsh/source/crates/nsh-js/src/env.rs`），`bg-primary`、`text-muted-foreground` 等类名永远取 `nsh.json` 里的静态值。以前这里是中性灰 + 白色 `primary`，所以主题切到暖色时出现「黑白两套颜色」。现在静态 tokens 与默认主题同色；需要跟随其它主题的界面元素，用 `style` 读 `theme.ui.*`，不用 token 类名。
+**为什么 `nsh.json` 的 `theme.cssVars` 也是 Industrial**（`nsh 0.6.1` 已有 `setTheme()`，主题改 token 见 `docs/issues/INDEX.md`）：`nsh 0.3.0` 的 TS 应用不能在运行时改 design tokens（`set_tokens` 只在 Rust 侧暴露，`~/.nsh/source/crates/nsh-js/src/env.rs`），`bg-primary`、`text-muted-foreground` 等类名永远取 `nsh.json` 里的静态值。以前这里是中性灰 + 白色 `primary`，所以主题切到暖色时出现「黑白两套颜色」。现在静态 tokens 与默认主题同色；需要跟随其它主题的界面元素，用 `style` 读 `theme.ui.*`，不用 token 类名。
 
 ---
 
@@ -242,16 +239,14 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 3. **JSX 标签与内置控制流（`nsh 0.3.0`）**：
    - 所有组件标签必须大写开头（`<View>`、`<Text>`）；小写 HTML 标签编译失败。`<If when={...}>` 与 `<Each of={...}>` 是编译器注入的全局宏，**严禁从 `"nsh"` 导入**。
 4. **冷启动默认展示 `WelcomePanel` 开屏页，绝不自动进入旧工作区或扫描 `$HOME` / `/`，且支持随时关闭工作区返回开屏页**：
-   - 早期版本在未传工作区时回退 `os.homedir()` 或自动恢复 `aed.recentWorkspaces[0]`（如历史遗留的 `data` 目录），导致每次打开 Aed 或等待 LaunchServices `odoc` 事件时总是强制跳进上次的目录页面（`EmptyEditorPanel` + 左侧文件树），无法停留在开屏页。现 `getInitialWorkspaceRoot()` 在无显式工作区（`AED_ROOT`）时返回 `""`：冷启动默认隐藏左侧文件树并渲染瑞士网格开屏页 `WelcomePanel`（`id:welcome-panel`），`Storage` 中的 `aed.recentWorkspaces` 仅在开屏页右侧 `Recent` 列表中展示供用户主动点击打开，绝不自动加载为当前工作区。
+   - 早期版本在未传工作区时回退 `os.homedir()` 或自动恢复 `aed.recentWorkspaces[0]`（如历史遗留的 `data` 目录），导致每次打开 Aed 或等待 LaunchServices `odoc` 事件时总是强制跳进上次的目录页面（`EmptyEditorPanel` + 左侧文件树），无法停留在开屏页。现第一个窗口只在宿主参数给了工作区时才打开它（`launchFromHostParams()`），否则 `root` 为 `""`：冷启动默认隐藏左侧文件树并渲染瑞士网格开屏页 `WelcomePanel`（`id:welcome-panel`），`Storage` 中的 `aed.recentWorkspaces` 仅在开屏页右侧 `Recent` 列表中展示供用户主动点击打开，绝不自动加载为当前工作区。
    - 一旦用户主动打开工作区（`workspaceRoot().length > 0`）且当前无打开的 Tab（`activeFile() === undefined`），编辑区渲染安静的低对比度快捷键提示页 `EmptyEditorPanel`（`id:empty-editor-panel`）；用户可随时通过 `Close Folder`（`⌘⇧W`、菜单栏 `File ▸ Close Folder`、命令面板或空态页 `id:empty-editor-close-folder`）将 `workspaceRoot` 置空并重置工作区状态，随时返回 `WelcomePanel` 开屏页。
    - 左侧文件树顶部目录名（`id:sidebar-workspace-title`）为纯静态标题展示，绝不绑定 `osascript` 选目录弹窗，避免误触文件树顶部时弹出系统模态窗；切换/打开目录仅通过菜单栏、`⌘O`、命令面板或空态页 `id:empty-editor-open-folder` 触发。文件树顶栏只放目录名与 All / Changed 切换，不放打开/关闭文件夹按钮（入口已有 4 处，按钮只增加误触）。
-   - 外部点击打开单文件（Finder / Herdr / 终端链接点击或 `AED_OPEN_FILE`）一律以**不带左侧文件树的独立窗口**（`workspaceRoot = ""`）打开：若当前窗口已处于运行态，`finder_bridge.m` 通过 `open -n <Aed.app> --args <path…>` 为这一批文件新开一个不带文件树的独立 Aed 窗口；若为冷启动首次拉起，直接将文件载入当前无文件树窗口，绝不把外部单文件塞进旧工作区目录树里。拖拽到窗口上的文件例外：不论在不在当前工作区内，都在本窗口作为 Tab 打开并保留文件树（见「状态机清单」）。关闭或切换含未保存修改（`dirty`）的 Tab/工作区时弹出确认框（`id:unsaved-changes-dialog`）。状态栏仅在当前工作区确属 Git 仓库（`branch` 非空）时展示分支名，绝不在非 Git 目录伪造 `main`。
-5. **`DYLD_INSERT_LIBRARIES` 泄漏坑**：
-   - 若不在 `finder_bridge.m` 的构造函数里立即 `unsetenv("DYLD_INSERT_LIBRARIES")`，内置 PTY 终端里启动的所有 macOS 系统命令都会尝试加载 `libFinderBridge.dylib`。
+   - 外部点击打开文件（Finder、「打开方式」、`aed://open`）一律以**不带左侧文件树的窗口**（`workspaceRoot = ""`）打开：正显示开屏页的窗口直接接下，否则在同一进程里新开一个窗口（`Window.open`），绝不把外部文件塞进已有工作区的文件树（见「窗口与外部打开」）。拖拽到窗口上的文件例外：不论在不在当前工作区内，都在本窗口作为 Tab 打开并保留文件树（见「状态机清单」）。关闭或切换含未保存修改（`dirty`）的 Tab/工作区时弹出确认框（`id:unsaved-changes-dialog`）。状态栏仅在当前工作区确属 Git 仓库（`branch` 非空）时展示分支名，绝不在非 Git 目录伪造 `main`。
+5. **（已不适用）`DYLD_INSERT_LIBRARIES` 泄漏**：只在 `finder_bridge.m` 注入时存在，桥接删除后终端子进程不再继承任何注入。
 6. **`nsh/base` 无样式原语（`Select` / `Command` / `Tree`）必须传完整浮层与行渲染**：
    - `Select` 原生不带任何背景、边框或字色（默认字色为纯黑 `#000000`）。使用时必须显式传入 `placement`、`popupClass` / `popupStyle` 及 `renderItem`（显式指定主题 `foreground` 字色、字体与选中/高亮态背景），否则在深色主题下会出现「透明底 + 黑字」悬浮现象。
-7. **LaunchServices `_LSOpenURLsWithCompletionHandler() failed with error -10825` 兼容性坑**：
-   - 在高版本 macOS SDK（如 macOS 27.0）机器上运行 `clang` 编译 `launcher.c`、`finder_bridge.m`、`set_default_handlers.m` 时，若未显式指定 `-mmacosx-version-min=11.0`，生成的 `Contents/MacOS/Aed` 主可执行文件 `LC_BUILD_VERSION` 会写入 `minos = 27.0.0`。低版本 macOS 的 LaunchServices 在执行 `open /Applications/Aed.app` 时检查主二进制 `minos` 与 `Info.plist` `LSMinimumSystemVersion`，直接报错 `-10825`（`kLSIncompatibleSystemVersionErr`）。必须在编译、打包及 `install.sh` 中将 `LSMinimumSystemVersion` 与 `LC_BUILD_VERSION.minos` 统一锁定为 `11.0`。
+7. **（已不适用）LaunchServices `-10825`**：起因是本机 SDK 编出的 `launcher.c` 等二进制 `minos` 过高，当时靠改写所有 Mach-O 的 `LC_BUILD_VERSION` 压到 `11.0`。现在 `.app` 里只有 NSH 的 runner，最低系统版本按它自己的 `14.0`（`Info.plist` 与二进制一致），不再改写二进制，`install.sh` 也不再手工重签。
 
 8. **在 `effect` 的一次运行里 `process.spawn` 的子进程，会在该 `effect` 下次运行时被结束（`nsh 0.3.0` 实测）**：
    - 实测：`TerminalPane` 曾在 `effect(() => { void props.cwd(); ...restart... })` 里直接重启 Shell；先拖入目录（effect 运行，Shell B 在这次运行里启动），再 `⌘⇧W` 关目录（effect 再次运行，B 已被用过，本不该重启），B 却立即退出并打印 `session ended`。`untracked` 不能解除这种归属。
@@ -268,28 +263,37 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
    - `Each` 的 children 参数是 accessor（函数），必须调用 `item()` 取值，直接渲染得到 `[native code]`。
    - `props.file` 为 `Accessor<LoadedFile>`：文件加载期间可瞬时返回 `undefined`，在 `effect`/`onLoad` 里直接读 `.path` 会抛错并使后续重渲染失效——先判空（`MarkdownPreview.sendRender`）。
 11. **在 `effect` 里启动的冷启动扫描，其 `git` 子进程会被 `SIGTERM`（`nsh 0.4.0` 无头实测）**：
-   - 现象：用 `host.params.workspaceRoot` / `AED_ROOT` 启动时，`Changed` 列表为空、状态栏没有分支名，直到按 `⌘R`。日志显示 `readGitStatus` / `readGitBranch` 的 `process.run` 返回 `{ code: null, signal: "SIGTERM" }`，被吞成空结果。原因同踩坑 8：冷启动 `effect` 读了 `recentWorkspaces`，偏好加载后它再运行一次，结束了第一次运行里启动的子进程。
+   - 现象：用 `host.params.workspaceRoot` 启动时，`Changed` 列表为空、状态栏没有分支名，直到按 `⌘R`。日志显示 `readGitStatus` / `readGitBranch` 的 `process.run` 返回 `{ code: null, signal: "SIGTERM" }`，被吞成空结果。原因同踩坑 8：冷启动 `effect` 读了 `recentWorkspaces`，偏好加载后它再运行一次，结束了第一次运行里启动的子进程。
    - 做法：冷启动扫描用 `setTimeout(..., 0)` 移出 `effect` 的运行。`App.test.tsx` › the diff view follows a save 依赖启动扫描的 Git 状态，锁住此行为。
 12. **键盘与焦点（`nsh 0.4.0` 无头实测）**：
    - `nsh/base` 的 `Editor` 自己注册了 `escape` 绑定，原生组件的绑定比 app 的 `keymap.bind` 新，编辑器有焦点时按 Esc 由编辑器处理。所以查找栏的 Esc（`when: "always"`）只在焦点在查找框时生效；`⌘F` 在编辑器有焦点时也能关闭查找栏。
    - 无头测试里 `Input` 的 `autoFocus` 不会把焦点从刚聚焦的 `Editor` 抢走；测试先 `app.type` 进查找框再按 Esc。`Editor` 的 `onFocus` / `onBlur` 会触发，App 据此判断 `⌘F` 是否来自编辑器（不需要改 `TerminalPane`）。
 13. **`DataTable` 换数据时列标题不更新（`nsh 0.4.0` 无头实测）**：从 `events.jsonl` 切到 `metrics.csv`，行已是新表的，列标题仍是旧表的 `id / event / ok`（两表列 key 都是 `"0"`、`"1"`、`"2"`）。做法：`PreviewBody` 用 `<Each of={[path]} key>` 按文件重建 `TableBody`，排序信号也放在里面。表头的排序按钮在无头测试里不能按（`text:` 选不到可按的视图），排序不带到下一个表格由同一次重建保证。
 
-14. **退出拦截（`nsh 0.4.0` 实测）**：
-   - `nsh/desktop` 与 `nsh` 没有窗口关闭或退出钩子（只有 `Window.close()` 与 `process.exit()`）；macOS 宿主 `nsh-macos-host` 自己实现了 `windowShouldClose:` 与 `applicationShouldTerminate:`，但不交给 JS。所以关闭按钮与系统退出只能由 `finder_bridge.m` 拦截。
-   - `keymap.bind({ "mod+q": … })` 直接抛错：`"mod+q" cannot be bound: it quits the app`。`⌘Q` 只能挂在菜单项上。
-   - 无头 `nsh test` 没有菜单栏，`app.keyboard.press("mod+q")` 碰不到菜单项；测试经命令面板触发同一个动作。无头下获准的 `process.exit()` 会结束被测 App，之后的步骤以 `the app left` 失败，可以用来断言「已退出」。
+14. **退出与关窗（`nsh 0.6.1`）**：
+   - `0.4.0` 没有关窗和退出钩子，当时由 `finder_bridge.m` 在原生层拦截（见「试过不做的方案」）。`0.6.1` 有 `Application.on("quitRequest")`（菜单 `role: "quit"`、`⌘Q`、Dock 退出；`setQuitRequestOptions({ system: true })` 后含注销与关机）、`cancelQuitRequest()`，以及窗口的 `closeOnPress: false` + `closePress`。
+   - `keymap.bind({ "mod+q": … })` 仍然直接抛错（`"mod+q" cannot be bound: it quits the app`），`⌘Q` 只能是菜单项；无头测试没有菜单栏，经命令面板触发同一个 `quit`。
+   - `nsh 0.6.1` 的 `ApplicationModule` 没有 `setQuitMode`，`nsh.json` 也不认 `application` 键（`unknown key`），所以「关最后一个窗口即退出」由 `EditorWindow` 的 `closePress` 自己调 `quitNow`。
 
 15. **测试文件自己不能起进程；`app.texts()` 读不到排在屏幕外的文字（`nsh 0.4.0` 实测）**：
    - `*.test.tsx` 顶层调用 `process.spawn` 抛 `process is available on desktop hosts`；所以 PTY 桥的真实 `python3` 测试都经 `open("./App.tsx", { platform: "macos", ... })` 打开的 App 自己的终端跑（`App.test.tsx` › a resize from the page reaches the shell as its terminal size 等 5 项）。
    - 测试镜像曾把全部行排成会换行的 `Text`：一行 3000 个汉字换成几十行后，后面的行排到面板外，`app.texts()` 就看不到它们，`waitUntil` 超时。改为只显示最新 14 行、每行 `line-clamp-1`。
    - `keymap.bind` 的说明（`.nsh/types/nsh/index.d.ts`）：同一按键有多个绑定时只跑最新的；默认在 WebView 有焦点时也会触发。终端借此在有焦点期间接管 ⌘K/⌘F；真机上 WKWebView 焦点与 `keymap` 的交互尚未实测（见 I-019 收尾的手工核对清单）。
 
+16. **升级到 `nsh 0.6.1` 时实测的差异（2026-11-28，无头）**：
+   - 无头 `nsh test` 自己占着窗口 id `"main"`：App 再声明 `<Window id="main">` 只报 `a window with id "main" is open already`，屏幕上什么都没有。第一个窗口因此叫 `aed`。
+   - `<Window>` 不吃 `nsh.json` `window` 的尺寸，也不吃 `open(..., { width, height })`：不传 `defaultSize` 就是 `400×300`，终端一开编辑区只剩 20pt。尺寸写在 `EDITOR_WINDOW_OPTIONS` 里。
+   - `Editor` 的内容不在 `app.texts()` 里，要用 `app.value("id:preview-editor")`（测试的 `showsText` 两处都看）；多个窗口时用 `id:window-<窗口 id> >> id:preview-editor` 限定。`texts()` / `press()` 跨所有窗口，同一 testID 出现在多个窗口时 `press` 要求限定。
+   - `Application.quit()` 在无头运行里什么都不做（`quit` 监听也不跑），所以 `quitNow` 先 `host.post("aed.quitting")`，测试读 `app.host.posts()`。
+   - `os.homedir()` 需要 `capabilities.homeDir: true`；声明了 capabilities 的 App 还要 `application: true`（菜单栏）和 `windows`（`<Window>` / `Window.open`）。每个无头 App 都会报一条 `the status bar is not granted`，与 Aed 无关（空 App 也报）。
+   - `Window.setFrame` / `setTitleBar` / `setTitle` / `orderFront` 已删除，换成 `<Window>` 的属性、`WindowRef.set()` 与 `focus()`。
+   - E2E 测试用的是本机真实的登录 Shell 与 `HOME`：测试命令会进 `~/.zsh_history`，装了 zsh-autosuggestions 时，「UTF-8 split across input frames」那条会因历史里的建议（从半个字符开始）在镜像里出现 `�` 而失败。不是 Aed 的解码问题（`/usr/bin/python3` 直接驱动 zsh 可复现），记为待办。
+
 ---
 
 ## 试过不做的方案（Tried & Rejected）
 
-- **混合 Rust 模板（`--template mixed`）**：实测首次 `nsh test` 编译耗时 70s、二进制达 192 MB，且多 Agent 并行时 Cargo 锁冲突严重；纯 TSX（`--template ts`）配合 Python `pty.fork()` 与轻量 C/ObjC 包装即可满足全部原生能力，`nsh check` 仅 0.2s、`nsh test` 仅 1.0s。
+- **混合 Rust 模板（`--template mixed`）**：实测首次 `nsh test` 编译耗时 70s、二进制达 192 MB，且多 Agent 并行时 Cargo 锁冲突严重；纯 TSX（`--template ts`）配合 Python `pty.fork()` 即可满足全部原生能力，`nsh check` 仅 0.2s、`nsh test` 仅 1.0s。
 - **使用 `qlmanage` + 底部外部打开操作栏预览 PDF**：`qlmanage -t` 在部分系统环境下会弹窗或阻塞，且底部常驻 `Open in Preview` 操作栏喧宾夺主；已改为直接调用 macOS 内置 `sips -Z 1800 -s format png` 生成 2x Retina 预览图，并以暖白纸张底衬（`#f7f4ee`）+ 缩放控制条承载，避免透明底黑字在深色主题下不可读。
 - **在底部 24pt 状态栏放置刷新图标与主题/字体切换按钮**：在非 Git 目录下左下角会留下孤立无文字的 `↻` 图标（语义不明），而右下角的主题下拉、字体下拉与单点循环切主题按钮紧贴终端输入行与窗口缩放边缘，极易误触切走配色或弹出大菜单；现 `StatusBar` 统一改为纯只读状态展示，主题/字体配置与工作区刷新统一走 `⌘,`（Preferences）、应用菜单与 `⌘⇧P` 命令面板。
 - **在 Markdown 预览中用字符画（`mmd2txt`）替代矢量图**：终端适合字符画，但桌面 GUI 编辑器用户期望高分辨率图表；因此采用隐藏 `WebView` + SVG `<foreignObject>` 内联 + 2x Retina PNG 光栅化方案。
@@ -302,12 +306,16 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 
 ---
 
+- **`launcher.c` + `DYLD_INSERT_LIBRARIES` 注入 `libFinderBridge.dylib`（`nsh` ≤ 0.4.0）**：当时 runner 不处理 Finder 打开、命令行参数与退出钩子，只能把 runner 改名为 `AedCore`、前面放一个 C 启动器，再注入 ObjC 动态库 swizzle `NSApplication` 的 delegate；外部文件经 `<缓存目录>/open-<pid>/` 队列交给 JS，运行中再点文件靠 `open -n` 另起进程，退出确认靠窗口标题 ` — Edited` 标记传话。`nsh 0.6.1` 有 `fileTypes` / `openFiles`、`schemes` / `UrlScheme`、`quitRequest`、`closePress` 与 `Window.open`，整套删除。
+- **改写 Mach-O `LC_BUILD_VERSION` 并在 `install.sh` 里手工重算 ad hoc 签名**：为了让自编的启动器在旧系统上能被 LaunchServices 打开；它让二进制声称一个从没测过的最低版本。没有自编二进制后不再需要。
+- **带行列的命令行参数直接传给 runner**：`nsh 0.6.1` 不把 `argv` 交给 JS（没有 `process.argv`），LaunchServices 也只传存在的路径；所以行列走 `aed://open` 链接。
+
 ## 验证与基准（Verification & Benchmarks）
 
-| 检查项 | 命令 | 基准指标（macOS arm64，`nsh 0.3.0`） |
+| 检查项 | 命令 | 基准指标（macOS arm64，`nsh 0.6.1`，2026-11-28） |
 |---|---|---|
 | 类型检查 | `nsh check` | ~0.2s，0 errors |
-| 单测与桌面无头 E2E | `nsh test --trace` | 57 项约 45s（`nsh 0.4.0`，2026-11-12 实测；多数时间花在真实 Shell 与磁盘轮询的 E2E 上），覆盖 10 类文件预览、Mermaid 渲染、主题切换、Ghostty 解析、PTY 桥帧协议与真实 Shell |
+| 单测与桌面无头 E2E | `nsh test --trace` | 103 项约 110s（多数时间花在真实 Shell 与磁盘轮询的 E2E 上；102 项通过，UTF-8 那条受本机 zsh 历史影响，见踩坑 16），覆盖 10 类文件预览、Mermaid 渲染、主题切换、Ghostty 解析、PTY 桥帧协议与真实 Shell |
 | xterm 运行时可重复构建 | `sh scripts/build-xterm-vendor.sh` 跑两次 | 两次 `src/xtermVendor.generated.ts`、`dist/build.json`、`THIRD_PARTY_NOTICES.txt` 字节相同（buildId `ed1b8747c37e669e`，bun 1.4.3） |
 | 桌面真机窗口测试 | `nsh test App.tsx --target macos` | AppKit 真机窗口逐步交互验证 |
-| 打包体积与速度 | `nsh package --target macos` | 增量打包 ~64ms，`.app` 体积 ~37 MB |
+| 打包体积与速度 | `nsh package --target macos` | 首次约 1.5 分钟（构建 release runner），之后不到 1 秒 |

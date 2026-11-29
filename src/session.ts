@@ -116,7 +116,7 @@ export type ExternalOrigin = "click" | "drop";
 /**
  * Whether opening an external file keeps this window's folder and tree.
  * A drop means "open it here": the file joins the tabs, from inside or
- * outside the folder. A click (Finder, Herdr, `AED_OPEN_FILE`) always gets a
+ * outside the folder. A click (Finder, Open With, `aed://open`) always gets a
  * tree-less window (DESIGN.md I-007).
  */
 export function externalOpenKeepsTree(origin: ExternalOrigin): boolean {
@@ -124,19 +124,22 @@ export function externalOpenKeepsTree(origin: ExternalOrigin): boolean {
 }
 
 /** The actions the unsaved-changes prompt guards. */
-export type GuardedAction = "close-tab" | "close-folder" | "switch-folder" | "quit";
+export type GuardedAction = "close-tab" | "close-folder" | "switch-folder" | "close-window" | "quit";
 
 /** A guarded action waiting on the unsaved-changes prompt. */
 export interface UnsavedGuard {
   action: GuardedAction;
   dirtyPaths: string[];
   onProceed: () => void;
+  /** Runs when the user cancels the prompt (a quit then tells the system it was cancelled). */
+  onCancel?: () => void;
 }
 
 const GUARD_ENDINGS: Record<GuardedAction, string> = {
   "close-tab": "before closing?",
   "close-folder": "before closing the folder?",
   "switch-folder": "before opening another folder?",
+  "close-window": "before closing the window?",
   quit: "before quitting?",
 };
 
@@ -146,16 +149,13 @@ export function unsavedQuestion(action: GuardedAction, names: string): string {
 }
 
 /**
- * The window title while tabs have unsaved edits ends with this (macOS's own
- * wording). `scripts/finder_bridge.m` reads it: the close button and system
- * quits (Dock, logout) of an edited window go to the Quit menu item, which
- * asks first (DESIGN.md「术语与边界」).
+ * The window title, as macOS document windows name themselves: the folder
+ * open, else the file shown, else `Aed`; `— Edited` while tabs have unsaved
+ * edits (the title is for the user only: nothing reads it).
  */
-export const EDITED_TITLE_SUFFIX = " — Edited";
-
-/** The window title: `Aed`, with EDITED_TITLE_SUFFIX while edits are unsaved. */
-export function windowTitle(edited: boolean): string {
-  return edited ? `Aed${EDITED_TITLE_SUFFIX}` : "Aed";
+export function windowTitle(name: string, edited: boolean): string {
+  const base = name || "Aed";
+  return edited ? `${base} — Edited` : base;
 }
 
 /**
@@ -208,31 +208,4 @@ export function serialize(task: () => Promise<void>): () => Promise<void> {
     }
   };
   return run;
-}
-
-/** How long a quit may take before Aed takes it as not carried out and arms the guard again. */
-export const QUIT_SETTLE_MS = 2000;
-
-/**
- * An approved quit (I-016). `setApproved(true)` drops the window's edited mark
- * so the native guard (`scripts/finder_bridge.m`) lets this quit through; the
- * exit runs on the next turn, after the title has changed. When the exit
- * throws, or the process is still here `settleMs` later (the host cancelled
- * it), the approval ends and the guard is armed again.
- */
-export function runApprovedQuit(
-  setApproved: (approved: boolean) => void,
-  exitProcess: () => void,
-  settleMs: number = QUIT_SETTLE_MS
-): void {
-  setApproved(true);
-  setTimeout(() => {
-    try {
-      exitProcess();
-    } catch {
-      setApproved(false);
-      return;
-    }
-    setTimeout(() => setApproved(false), settleMs);
-  }, 0);
 }

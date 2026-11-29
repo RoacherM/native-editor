@@ -3,7 +3,6 @@ import { describe, expect, open, test } from "nsh/test";
 import {
   classifyFile,
   formatHexDump,
-  normalizeMachOBuildVersion,
   parseTableData,
   probeImageDimensions,
 } from "./src/classify";
@@ -28,7 +27,6 @@ import {
   WINDOW_TRANSITIONS,
   type WindowEvent,
   type WindowMode,
-  runApprovedQuit,
 } from "./src/session";
 import { createInputGate, parseGhosttyConfig, shouldFollowCwd } from "./src/TerminalPane";
 import { sortRows } from "./src/PreviewPane";
@@ -44,9 +42,21 @@ import {
   externalFileCandidates,
   isBehindDisk,
   normalizeExternalFilePath,
+  parseOpenLink,
   shortenHomePath,
   type LoadedFile,
 } from "./src/workspace";
+import {
+  activeWindow,
+  askEachWindowThenQuit,
+  editorWindows,
+  nextWindowId,
+  noteWindowFocus,
+  planExternalOpen,
+  registerWindow,
+  type AppActions,
+  type EditorWindowHandle,
+} from "./src/windows";
 import { saveInStore } from "./src/saving";
 import * as fs from "fs/promises";
 import * as os from "os";
@@ -227,38 +237,6 @@ describe("classify, multimedia probes & Ghostty config verification", () => {
       "sips",
       "osascript",
     ]);
-    expect(manifest.capabilities.process.env).toContain("AED_ROOT");
-    expect(manifest.capabilities.process.env).toContain("AED_OPEN_FILE");
-  });
-
-  test("normalizes Mach-O LC_BUILD_VERSION minos/sdk to macOS 11.0 / 14.0 to prevent LaunchServices -10825 error", () => {
-    // 32-byte Mach-O 64 header (magic=0xfeedfacf, ncmds=1) + 24-byte LC_BUILD_VERSION (cmd=0x32, minos=27.0.0, sdk=27.0.0)
-    const macho = new Uint8Array(56);
-    const view = new DataView(macho.buffer);
-    view.setUint32(0, 0xfeedfacf, true);
-    view.setUint32(16, 1, true);
-    view.setUint32(32, 0x32, true);
-    view.setUint32(36, 24, true);
-    view.setUint32(40, 1, true); // PLATFORM_MACOS
-    view.setUint32(44, 0x001b0000, true); // minos 27.0.0
-    view.setUint32(48, 0x001b0000, true); // sdk 27.0.0
-
-    const first = normalizeMachOBuildVersion(macho);
-    expect(first).toEqual({
-      minos: 0x000b0000,
-      sdk: 0x000e0000,
-      patched: true,
-    });
-    expect(view.getUint32(44, true)).toBe(0x000b0000);
-    expect(view.getUint32(48, true)).toBe(0x000e0000);
-
-    const second = normalizeMachOBuildVersion(macho);
-    expect(second).toEqual({
-      minos: 0x000b0000,
-      sdk: 0x000e0000,
-      patched: false,
-    });
-    expect(normalizeMachOBuildVersion(new Uint8Array([1, 2, 3]))).toBeNull();
   });
 });
 
@@ -477,9 +455,10 @@ async function termPage(app: TestApp, message: Record<string, unknown>): Promise
 const termType = (app: TestApp, data: string) => termPage(app, { type: "input", data });
 
 async function runInTerminal(app: TestApp, cmd: string, marker: string): Promise<void> {
-  if (!app.shows("id:terminal-pane")) {
-    await app.press("id:titlebar-toggle-terminal");
-    await app.waitFor("id:terminal-pane");
+  // The first window's terminal: links and Finder may have opened others.
+  if (!app.shows("id:window-aed >> id:terminal-pane")) {
+    await app.press("id:window-aed >> id:titlebar-toggle-terminal");
+    await app.waitFor("id:window-aed >> id:terminal-pane");
   }
   await termType(app, `${cmd} && echo ${marker}\r`);
   await app.waitUntil(
@@ -495,6 +474,10 @@ async function runInTerminal(app: TestApp, cmd: string, marker: string): Promise
 const showsText = (app: TestApp, text: string) =>
   app.texts().some((t) => t === text) ||
   (app.value("id:preview-editor") ?? "").split("\n").includes(text);
+
+/** The `aed://open` link `scripts/aed` makes for these references. */
+const openLink = (...refs: string[]) =>
+  `aed://open?${refs.map((r) => `ref=${encodeURIComponent(r)}`).join("&")}`;
 
 /** Longer than one disk check (DISK_CHECK_MS = 1500), so a wrong banner would have appeared. */
 const pastOneDiskCheck = () => new Promise((resolve) => setTimeout(resolve, 2000));
@@ -857,8 +840,8 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     expect(app.shows("id:workspace-tree")).toBe(true);
     expect(app.shows("id:empty-editor-panel")).toBe(true);
 
-    // Clicking an external file (queued via /tmp/aed-open.queue) after workspace transitions
-    // must open the file tab instead of staying stuck on EmptyEditorPanel.
+    // An external click on a file while this window shows a folder opens a new,
+    // tree-less window (I-007); this window keeps its folder.
     expect(
       normalizeExternalFilePath("file:///Users/byronwayne/Projects/sides/native-editor/CLAUDE.md:12:4")
     ).toBe("/Users/byronwayne/Projects/sides/native-editor/CLAUDE.md");
@@ -868,11 +851,11 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     expect(
       normalizeExternalFilePath("/Users/byronwayne/Projects/C#_notes.md:10")
     ).toBe("/Users/byronwayne/Projects/C#_notes.md");
-    await app.host.send("enqueueFinderOpen", `${FIXTURE_ROOT}/README.md:1:1`);
+    await app.openWithUrl(openLink(`${FIXTURE_ROOT}/README.md:1:1`));
     await app.waitFor("id:preview-markdown", { timeout: 1500 });
-    expect(app.shows("id:preview-markdown")).toBe(true);
-    expect(app.shows("id:empty-editor-panel")).toBe(false);
-    expect(app.shows("id:workspace-tree")).toBe(false);
+    expect(app.window("aed-2").state()?.visible).toBe(true);
+    expect(app.shows("id:workspace-tree")).toBe(true);
+    expect(app.shows("id:empty-editor-panel")).toBe(true);
 
     // Loose external file launch does not hijack workspaceRoot or prevent returning to welcome
     const looseApp = await open("./App.tsx", {
@@ -1307,24 +1290,99 @@ describe("file safety (I-015)", () => {
 });
 
 describe("quit guard (I-016)", () => {
-  test("a quit the host does not carry out arms the guard again", async () => {
-    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-    const refused: boolean[] = [];
-    runApprovedQuit((v) => refused.push(v), () => {
-      throw new Error("process.exit is not granted");
+  test("menu items act on the focused window, else the one focused last, else the newest", () => {
+    const handle = (id: string): EditorWindowHandle => ({
+      id,
+      mode: () => "home",
+      actions: {} as AppActions,
+      openFiles: async () => undefined,
+      openFolder: () => undefined,
+      dirtyPaths: () => [],
+      askBeforeQuit: () => "run",
+      focus: () => undefined,
     });
-    await sleep(10);
-    expect(refused).toEqual([true, false]);
-    const cancelled: boolean[] = [];
-    runApprovedQuit((v) => cancelled.push(v), () => undefined, 20);
-    await sleep(80);
-    expect(cancelled).toEqual([true, false]);
+    const a = handle("t-a");
+    const b = handle("t-b");
+    const removeA = registerWindow(a);
+    const removeB = registerWindow(b);
+    expect(editorWindows().map((w) => w.id)).toEqual(["t-a", "t-b"]);
+    expect(activeWindow(null)?.id).toBe("t-b");
+    expect(activeWindow("main")?.id).toBe("t-b"); // a window Aed did not register
+    noteWindowFocus("t-a");
+    expect(activeWindow(null)?.id).toBe("t-a");
+    expect(activeWindow("t-b")?.id).toBe("t-b");
+    removeA();
+    expect(editorWindows().map((w) => w.id)).toEqual(["t-b"]);
+    expect(activeWindow(null)?.id).toBe("t-b");
+    removeB();
+    expect(activeWindow(null)).toBe(undefined);
+    const first = nextWindowId();
+    expect(first).toMatch(/^aed-\d+$/);
+    expect(nextWindowId()).toBe(`aed-${Number(first.slice(4)) + 1}`);
+  });
+
+  test("a quit asks each window with unsaved tabs in turn, and any Cancel cancels it", () => {
+    const log: string[] = [];
+    const fake = (id: string, dirty: string[], answer: "save" | "cancel" | "busy"): EditorWindowHandle => ({
+      id,
+      mode: () => "workspace",
+      actions: {} as AppActions,
+      openFiles: async () => undefined,
+      openFolder: () => undefined,
+      dirtyPaths: () => dirty,
+      askBeforeQuit: (onProceed, onCancel) => {
+        log.push(`ask ${id}`);
+        if (answer === "busy") return "busy";
+        if (answer === "save") onProceed();
+        else onCancel();
+        return "confirm";
+      },
+      focus: () => log.push(`focus ${id}`),
+    });
+    const answer = { quit: () => log.push("quit"), cancel: () => log.push("cancel") };
+
+    askEachWindowThenQuit([fake("a", ["/x"], "save"), fake("b", [], "save"), fake("c", ["/y"], "save")], answer);
+    expect(log).toEqual(["focus a", "ask a", "focus c", "ask c", "quit"]);
+    log.length = 0;
+    askEachWindowThenQuit([fake("a", ["/x"], "cancel"), fake("c", ["/y"], "save")], answer);
+    expect(log).toEqual(["focus a", "ask a", "cancel"]);
+    log.length = 0;
+    askEachWindowThenQuit([fake("a", ["/x"], "busy")], answer);
+    expect(log).toEqual(["focus a", "ask a", "cancel"]);
+    log.length = 0;
+    askEachWindowThenQuit([fake("a", [], "save")], answer);
+    expect(log).toEqual(["quit"]);
+  });
+
+  test("closing the window with unsaved edits asks first; closing the last window quits", async () => {
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      host: { params: { workspaceRoot: FIXTURE_ROOT }, ...quitHandlers },
+    });
+    await app.waitFor("text:main.ts");
+    await app.press("text:main.ts");
+    await app.waitFor("id:preview-editor");
+    await app.type("id:preview-editor", "// unsaved\n");
+    await app.window("aed").pressClose();
+    await app.waitFor("id:unsaved-changes-dialog");
+    expect(showsText(app, "Save changes to main.ts before closing the window?")).toBe(true);
+    await app.press("id:unsaved-cancel-btn");
+    expect(app.window("aed").state()?.visible).toBe(true);
+    await app.window("aed").pressClose();
+    await app.waitFor("id:unsaved-changes-dialog");
+    await app.press("id:unsaved-discard-btn");
+    await quitLeaves(app);
+    expect(app.window("aed").state()).toBe(null);
   });
 
   // ⌘Q is the menu's (headless runs have no menu bar); the palette runs the same action.
-  // A quit the guard lets through ends the app: its next step rejects with "the app left".
+  // Headless runs carry out no Application.quit(): a quit shows as the post before it.
+  const quitHandlers = { handlers: { "aed.quitting": null } };
+  const quitPosted = (app: TestApp) => app.host.posts().some((p) => p.name === "aed.quitting");
   const quitLeaves = async (app: TestApp) => {
-    await expect(app.waitFor("id:welcome-panel", { timeout: 300 })).rejects.toThrow("the app left");
+    await app.waitUntil(() => quitPosted(app), { timeout: 2000 });
   };
 
   test("quitting with unsaved edits asks first", async () => {
@@ -1332,7 +1390,7 @@ describe("quit guard (I-016)", () => {
       platform: "macos",
       width: 1280,
       height: 800,
-      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+      host: { params: { workspaceRoot: FIXTURE_ROOT }, ...quitHandlers },
     });
     await app.waitFor("text:main.ts");
     await app.press("text:main.ts");
@@ -1343,15 +1401,17 @@ describe("quit guard (I-016)", () => {
     expect(showsText(app, "Save changes to main.ts before quitting?")).toBe(true);
     await app.press("id:unsaved-cancel-btn");
     expect(app.shows("id:tab-select-main.ts")).toBe(true);
+    expect(quitPosted(app)).toBe(false);
     await runCommand(app, "File: Quit Aed");
     await app.waitFor("id:unsaved-changes-dialog");
     await app.press("id:unsaved-discard-btn");
     await quitLeaves(app);
   });
 
-  test("the window title carries the edited mark scripts/finder_bridge.m reads", () => {
-    expect(windowTitle(false)).toBe("Aed");
-    expect(windowTitle(true)).toBe("Aed — Edited");
+  test("the window title names its folder or file, and says Edited while tabs are unsaved", () => {
+    expect(windowTitle("", false)).toBe("Aed");
+    expect(windowTitle("native-editor", false)).toBe("native-editor");
+    expect(windowTitle("README.md", true)).toBe("README.md — Edited");
   });
 
   test("quitting with nothing unsaved quits at once", async () => {
@@ -1359,7 +1419,7 @@ describe("quit guard (I-016)", () => {
       platform: "macos",
       width: 1280,
       height: 800,
-      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+      host: { params: { workspaceRoot: FIXTURE_ROOT }, ...quitHandlers },
     });
     await app.waitFor("text:main.ts");
     await runCommand(app, "File: Quit Aed");
@@ -1864,29 +1924,6 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
     expect(externalFileCandidates("/tmp/notes ").map((c) => c.path)).toEqual(["/tmp/notes ", "/tmp/notes"]);
   });
 
-  test("the queue path is accepted when HOME ends with a slash", async () => {
-    // launcher builds it from $HOME as set: `/Users/x/` gives `/Users/x//Library/...`.
-    const queue = `${AED_CACHE_DIR.replace("/Library/", "//Library/")}/open-99999991`;
-    await withScratch({ "a.txt": "A_FIRST", "q.txt": "Q_SLASHED" }, async ({ app, dir }) => {
-      try {
-        await runInTerminal(
-          app,
-          [`rm -rf ${queue}`, `mkdir -p ${queue}`, `printf '%s' '${dir}/q.txt' > ${queue}/1.path`].join(" && "),
-          "SLASH_QUEUE_READY"
-        );
-        const qapp = await open("./App.tsx", {
-          platform: "macos",
-          width: 1280,
-          height: 800,
-          host: { params: { openQueue: queue } },
-        });
-        await qapp.waitFor("id:tab-select-q.txt", { timeout: 4000 });
-      } finally {
-        await runInTerminal(app, `rm -rf ${queue}`, "SLASH_QUEUE_CLEANED");
-      }
-    });
-  });
-
   test("file://localhost URLs and %XX escapes decode to the plain path", () => {
     expect(normalizeExternalFilePath("file://localhost/tmp/My%20Notes.md")).toBe("/tmp/My Notes.md");
     expect(normalizeExternalFilePath("file:///tmp/My%20Notes.md#L3")).toBe("/tmp/My Notes.md");
@@ -1916,96 +1953,92 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
     );
   });
 
-  test("the packaged Info.plist claims Default only for document types, and installing never takes over default apps by itself", async () => {
-    // Runs package-macos.sh's own Info.plist step on a throwaway plist, in the app's terminal.
-    const script = new URL("./scripts/package-macos.sh", import.meta.url).pathname;
-    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
-    const listAnyData =
-      `import json,sys; t=[x for x in json.load(sys.stdin) if 'public.data' in x['LSItemContentTypes']]; ` +
-      `print('ANYDATA_'+'_'.join(x['CFBundleTypeRole']+x['LSHandlerRank'] for x in t))`;
-    await runInTerminal(
-      app,
-      [
-        `D=$(mktemp -d)`,
-        `mkdir $D/MacOS`,
-        `python3 -I -c "import plistlib,sys; plistlib.dump({}, open(sys.argv[1], 'wb'))" $D/Info.plist`,
-        `awk "/<< 'PYEOF'/{f=1;next} /^PYEOF/{f=0} f" ${script} > $D/step.py`,
-        `python3 -I $D/step.py $D/Info.plist $D/MacOS`,
-        `plutil -extract CFBundleDocumentTypes json -o - $D/Info.plist | python3 -I -c "${listAnyData}"`,
-        `echo AUTO_$(grep -c FIRST_INSTALL ${script})`,
-        `rm -rf $D`,
-      ].join(" && "),
-      "PLIST_CHECKED"
-    );
-    expect(app.texts().some((t) => t.includes("ANYDATA_ViewerAlternate"))).toBe(true);
-    expect(app.texts().some((t) => t.includes("AUTO_0"))).toBe(true);
-  });
-
-  test("nsh.json grants no network hosts and no remote web pages, and lets the app read its queue path", () => {
+  test("nsh.json grants no network hosts, no remote web pages and no launch environment, and claims aed://", () => {
     expect(manifest.capabilities.network.hosts).toEqual([]);
     expect(manifest.capabilities.webview.hosts).toEqual([]);
-    expect(manifest.capabilities.process.env).toContain("AED_OPEN_QUEUE");
+    expect(manifest.capabilities.process.env.filter((name) => /^(AED|NATIVE_EDITOR)_/.test(name))).toEqual([]);
+    expect(manifest.schemes).toEqual(["aed"]);
+  });
+
+  test("Aed is the default only for document types; it is listed for any file and folder without claiming them", () => {
+    const types = manifest.fileTypes;
+    const anyData = types.filter((t) => t.contentTypes?.includes("public.data"));
+    const folders = types.filter((t) => t.contentTypes?.includes("public.folder"));
+    expect(anyData.map((t) => t.role)).toEqual(["viewer"]);
+    expect(folders.map((t) => t.role)).toEqual(["viewer"]);
+    const editor = types.filter((t) => t.role === "editor");
+    expect(editor.flatMap((t) => t.extensions ?? [])).toContain("md");
+    expect(editor.flatMap((t) => t.contentTypes ?? [])).not.toContain("public.data");
+  });
+
+  test("aed://open links name absolute file references; anything else is not Aed's", () => {
+    expect(parseOpenLink("aed://open?ref=%2Ftmp%2Fa.ts%3A3%3A2")).toEqual(["/tmp/a.ts:3:2"]);
+    expect(parseOpenLink("aed://open?ref=%2Fa&ref=file%3A%2F%2F%2Fb%23L2")).toEqual(["/a", "file:///b#L2"]);
+    // Relative references have no directory to be relative to.
+    expect(parseOpenLink("aed://open?ref=a.ts&ref=%2Fb")).toEqual(["/b"]);
+    expect(parseOpenLink("aed://open?ref=a.ts")).toBe(null);
+    expect(parseOpenLink("aed://open")).toBe(null);
+    expect(parseOpenLink("aed://run?ref=%2Fa")).toBe(null);
+    expect(parseOpenLink("https://open?ref=%2Fa")).toBe(null);
+    expect(parseOpenLink("not a url")).toBe(null);
+  });
+
+  test("an external batch opens its files in one window and each folder in its own; a window showing nothing takes the first", () => {
+    const file = (ref: string) => ({ kind: "file" as const, ref });
+    const folder = (p: string) => ({ kind: "folder" as const, path: p });
+    const home = { id: "aed", mode: "home" as const };
+    const busy = { id: "aed-2", mode: "workspace" as const };
+    expect(planExternalOpen([home], null, [file("/a"), folder("/p"), file("/b")])).toEqual([
+      { window: "aed", launch: { root: "", files: ["/a", "/b"] } },
+      { window: null, launch: { root: "/p", files: [] } },
+    ]);
+    expect(planExternalOpen([busy], "aed-2", [file("/a")])).toEqual([
+      { window: null, launch: { root: "", files: ["/a"] } },
+    ]);
+    const otherHome = { id: "aed-3", mode: "home" as const };
+    expect(planExternalOpen([home, busy, otherHome], "aed-3", [folder("/p")])).toEqual([
+      { window: "aed-3", launch: { root: "/p", files: [] } },
+    ]);
+    expect(planExternalOpen([home], null, [])).toEqual([]);
+  });
+
+  test("an aed://open link opens its files as tabs of the window showing nothing, and later ones in a new window", async () => {
+    await withScratch({ "a.txt": "A_FIRST", "b.txt": "B_SECOND", "c.txt": "C_THIRD" }, async ({ dir }) => {
+      const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+      await app.waitFor("id:welcome-panel");
+      await app.openWithUrl(openLink(`${dir}/a.txt`, `${dir}/b.txt`));
+      await app.waitFor("id:tab-select-b.txt");
+      expect(app.shows("id:tab-select-a.txt")).toBe(true);
+      expect(app.shows("id:workspace-tree")).toBe(false);
+      expect(app.window("aed-2").state()).toBe(null);
+      await app.openWithUrl(openLink(`${dir}/c.txt`));
+      await app.waitFor("id:tab-select-c.txt");
+      expect(app.window("aed-2").state()?.visible).toBe(true);
+      expect(app.value("id:window-aed-2 >> id:preview-editor")).toBe("C_THIRD\n");
+      // A link may not open a folder: its scan would run git there.
+      await app.openWithUrl(openLink(dir));
+      expect(app.window("aed-3").state()).toBe(null);
+    });
   });
 
   test("an external open with :line:col jumps there; files named like `odd:2` or with spaces open as named", async () => {
     await withScratch(
       { "a.txt": "A_FIRST", "lines.txt": "L1\\nL2\\nL3 third", "odd:2": "ODD_NAMED" },
       async ({ app, dir }) => {
-        await app.host.send("enqueueFinderOpen", `${dir}/lines.txt:3:2`);
+        // The folder window stays; each link opens a new tree-less window (I-007).
+        await app.openWithUrl(openLink(`${dir}/lines.txt:3:2`));
         await app.waitUntil(() => app.texts().some((t) => t.includes("Ln 3, Col 2")), {
           timeout: 4000,
         });
-        await app.host.send("enqueueFinderOpen", `${dir}/odd:2`);
-        await app.waitUntil(() => showsText(app, "ODD_NAMED"), { timeout: 4000 });
+        await app.openWithUrl(openLink(`${dir}/odd:2`));
+        await app.waitUntil(() => app.value("id:window-aed-3 >> id:preview-editor") === "ODD_NAMED\n", {
+          timeout: 4000,
+        });
         await runInTerminal(app, `printf 'SPACED_NAME\\n' > '${dir}/My Notes.txt'`, "SPACED_DONE");
-        await app.host.send("enqueueFinderOpen", `file://localhost${dir}/My%20Notes.txt`);
-        await app.waitUntil(() => showsText(app, "SPACED_NAME"), { timeout: 4000 });
-      }
-    );
-  });
-
-  test("the Finder queue is this process's own directory: read in order, entries removed, symlinks never followed", async () => {
-    // A pid above macOS's pid_max: no live Aed owns it, and the launcher's cleanup removes it.
-    const queue = `${AED_CACHE_DIR}/open-99999990`;
-    await withScratch(
-      { "a.txt": "A_FIRST", "q1.txt": "Q_ONE", "q2.txt": "Q_TWO", "q10.txt": "Q_TEN", "secret.txt": "SECRET" },
-      async ({ app, dir }) => {
-        try {
-          await runInTerminal(
-            app,
-            [
-              `rm -rf ${queue}`,
-              `mkdir -p ${queue}`,
-              `printf '%s' '${dir}/q1.txt' > ${queue}/1.path`,
-              `printf '%s' '${dir}/q10.txt' > ${queue}/10.path`,
-              `printf '%s' '${dir}/q2.txt' > ${queue}/2.path`,
-              `printf '%s' '${dir}/secret.txt' > ${dir}/pointer`,
-              `ln -s ${dir}/pointer ${queue}/3.path`,
-              `printf '%s' '${dir}/secret.txt' > ${queue}/.4.tmp`,
-            ].join(" && "),
-            "QUEUE_READY"
-          );
-          const qapp = await open("./App.tsx", {
-            platform: "macos",
-            width: 1280,
-            height: 800,
-            host: { params: { openQueue: queue } },
-          });
-          await qapp.waitFor("id:tab-select-q10.txt", { timeout: 4000 });
-          expect(qapp.shows("id:tab-select-q1.txt")).toBe(true);
-          expect(qapp.shows("id:tab-select-q2.txt")).toBe(true);
-          expect(qapp.shows("id:tab-select-secret.txt")).toBe(false);
-          // The last entry (by number, 10 after 2) is the active tab.
-          expect(showsText(qapp, "Q_TEN")).toBe(true);
-          await runInTerminal(
-            app,
-            `ls -A ${queue} | grep -v '^\\.' | wc -l | tr -d ' ' | sed 's/^/QLEFT_/'`,
-            "QUEUE_COUNTED"
-          );
-          expect(app.texts().some((t) => t.includes("QLEFT_0"))).toBe(true);
-        } finally {
-          await runInTerminal(app, `rm -rf ${queue}`, "QUEUE_CLEANED");
-        }
+        await app.openWithUrl(openLink(`file://localhost${dir}/My%20Notes.txt`));
+        await app.waitUntil(() => app.value("id:window-aed-4 >> id:preview-editor") === "SPACED_NAME\n", {
+          timeout: 4000,
+        });
       }
     );
   });
@@ -2032,7 +2065,7 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
 describe("races and silent failures (I-017)", () => {
   const GIT_COMMIT = "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --no-verify -m init";
 
-  test("an AED_ROOT launch adds its folder to Recent and keeps the others", async () => {
+  test("a launch with a folder adds it to Recent and keeps the others", async () => {
     const app = await open("./App.tsx", {
       platform: "macos",
       width: 1280,

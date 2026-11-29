@@ -1,0 +1,159 @@
+// Aed's preferences: one set for every window, kept in Storage (DESIGN.md「术语与边界」).
+// Each signal has one owner, this module; windows read the accessors and change
+// them through the setters, so a theme picked in one window shows in all.
+import { computed, setColorScheme, signal, Storage, type Accessor } from "nsh";
+import { discoverTerminalEnvironment, type ShellProfile } from "./TerminalPane";
+import { DEFAULT_THEME_ID, EDITOR_THEMES, getThemeById, type EditorTheme } from "./themes";
+
+export const DEFAULT_FONT_FAMILY = "JetBrainsMono Nerd Font Mono";
+export const DEFAULT_FONT_SIZE = 13;
+const MIN_FONT_SIZE = 9;
+const MAX_FONT_SIZE = 28;
+const RECENT_LIMIT = 5;
+
+const fontFamilySignal = signal<string>(DEFAULT_FONT_FAMILY);
+const fontSizeSignal = signal<number>(DEFAULT_FONT_SIZE);
+const themeIdSignal = signal<string>(DEFAULT_THEME_ID);
+const defaultShellSignal = signal<string>("/bin/zsh");
+const shellsSignal = signal<ShellProfile[]>([
+  { name: "zsh", path: "/bin/zsh" },
+  { name: "bash", path: "/bin/bash" },
+  { name: "sh", path: "/bin/sh" },
+]);
+const recentSignal = signal<string[]>([]);
+
+export const fontFamily: Accessor<string> = fontFamilySignal;
+export const fontSize: Accessor<number> = fontSizeSignal;
+export const themeId: Accessor<string> = themeIdSignal;
+export const activeTheme: Accessor<EditorTheme> = computed(() => getThemeById(themeIdSignal()));
+export const defaultShell: Accessor<string> = defaultShellSignal;
+export const availableShells: Accessor<ShellProfile[]> = shellsSignal;
+export const recentWorkspaces: Accessor<string[]> = recentSignal;
+
+/** `aed.<name>`, else the key Aed had before its rename (`native-editor.<name>`). */
+async function getStorageWithFallback(name: string): Promise<string | null> {
+  const primary = await Storage.getItem(`aed.${name}`);
+  if (primary !== null) return primary;
+  return Storage.getItem(`native-editor.${name}`);
+}
+
+export function setFontFamily(next: string): void {
+  fontFamilySignal.set(next);
+  Storage.setItem("aed.fontFamily", next);
+}
+
+export function adjustFontSize(delta: number): void {
+  const clamped = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, fontSizeSignal() + delta));
+  fontSizeSignal.set(clamped);
+  Storage.setItem("aed.fontSize", String(clamped));
+}
+
+/** Size only: the family is a separate choice (⌘0 and the Reset next to the size). */
+export function resetFontSize(): void {
+  fontSizeSignal.set(DEFAULT_FONT_SIZE);
+  Storage.setItem("aed.fontSize", String(DEFAULT_FONT_SIZE));
+}
+
+export function selectTheme(nextId: string): void {
+  const resolved = getThemeById(nextId);
+  themeIdSignal.set(resolved.id);
+  setColorScheme(resolved.appearance);
+  Storage.setItem("aed.theme", resolved.id);
+}
+
+export function cycleTheme(): void {
+  const idx = EDITOR_THEMES.findIndex((t) => t.id === themeIdSignal());
+  selectTheme(EDITOR_THEMES[(idx + 1) % EDITOR_THEMES.length].id);
+}
+
+export function setDefaultShell(next: string): void {
+  defaultShellSignal.set(next);
+  Storage.setItem("aed.shell", next);
+}
+
+/** The saved Recent list; anything that is not a list of non-empty strings reads as none. */
+export function parseRecentWorkspaces(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+  } catch {
+    // ub-check: allow no-silent-fallback: a corrupt saved list shows as an empty Recent (DESIGN.md「术语与边界」), and the next folder opened writes a good one
+    return [];
+  }
+}
+
+// The saved Recent list loads before anything is recorded into it: recording
+// into the empty start list would overwrite it with one folder (I-017).
+let recentLoaded: Promise<void> | null = null;
+function loadRecent(): Promise<void> {
+  recentLoaded ??= getStorageWithFallback("recentWorkspaces").then((raw) =>
+    recentSignal.set(parseRecentWorkspaces(raw))
+  );
+  return recentLoaded;
+}
+
+/** Put `folderPath` first in Recent (at most RECENT_LIMIT, never `/`), after the saved list has loaded. */
+export function rememberWorkspace(folderPath: string): void {
+  if (!folderPath || folderPath === "/") return;
+  void loadRecent().then(() => {
+    const next = [folderPath, ...recentSignal().filter((w) => w !== folderPath)].slice(0, RECENT_LIMIT);
+    recentSignal.set(next);
+    Storage.setItem("aed.recentWorkspaces", JSON.stringify(next));
+  });
+}
+
+function resolveSavedFontSize(savedSize: string | null, ghosttySize?: number): number | null {
+  const parsed = savedSize ? Number.parseInt(savedSize, 10) : Number.NaN;
+  if (!Number.isNaN(parsed) && parsed >= MIN_FONT_SIZE && parsed <= MAX_FONT_SIZE) return parsed;
+  return ghosttySize ? Math.round(ghosttySize) : null;
+}
+
+interface SavedPreferences {
+  family: string | null;
+  size: string | null;
+  theme: string | null;
+}
+
+function applySavedThemeAndFont(
+  saved: SavedPreferences,
+  ghostty: { fontFamily?: string; fontSize?: number; theme?: string }
+): void {
+  const family = saved.family || ghostty.fontFamily;
+  if (family) fontFamilySignal.set(family);
+  const size = resolveSavedFontSize(saved.size, ghostty.fontSize);
+  if (size) fontSizeSignal.set(size);
+  const resolvedTheme = getThemeById(saved.theme || ghostty.theme || DEFAULT_THEME_ID);
+  themeIdSignal.set(resolvedTheme.id);
+  setColorScheme(resolvedTheme.appearance);
+}
+
+let loading: Promise<void> | null = null;
+
+/**
+ * Read the saved preferences once for the app: first what Storage holds, then
+ * again with Ghostty's font and the installed shells filling what is unset.
+ * Every window calls it; the second call and later share the first.
+ */
+export function loadPreferences(): Promise<void> {
+  loading ??= (async () => {
+    const [family, size, theme, savedShell] = await Promise.all([
+      getStorageWithFallback("fontFamily"),
+      getStorageWithFallback("fontSize"),
+      getStorageWithFallback("theme"),
+      getStorageWithFallback("shell"),
+      loadRecent(),
+    ]);
+    const saved = { family, size, theme };
+    applySavedThemeAndFont(saved, {});
+    if (savedShell) defaultShellSignal.set(savedShell);
+
+    const env = await discoverTerminalEnvironment();
+    applySavedThemeAndFont(saved, env.ghostty);
+    if (env.shells.length > 0) shellsSignal.set(env.shells);
+    const shell = savedShell || env.shells[0]?.path;
+    if (shell) defaultShellSignal.set(shell);
+  })();
+  return loading;
+}

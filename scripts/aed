@@ -1,0 +1,34 @@
+#!/bin/sh
+# aed: open files and folders in Aed from a terminal (DESIGN.md「窗口与外部打开」).
+#
+#   aed [file[:line[:col]] | file#L<line> | file://… | folder] …
+#
+# Files, with or without a line, go to Aed as one aed://open link, so they
+# open together as tabs of one window; Aed tries each name as written before
+# it takes a `:12` off it. Folders go as Finder hands them (`open -a`), each to
+# a window of its own: an aed:// link never opens a folder.
+#
+# Install: ln -s "$PWD/scripts/aed" ~/.local/bin/aed   (any directory on PATH)
+set -eu
+
+if [ "$#" -eq 0 ]; then
+  exec open -a Aed
+fi
+
+link=""
+for arg in "$@"; do
+  case "$arg" in
+    file://* | /*) ref="$arg" ;;
+    *) ref="$PWD/$arg" ;;
+  esac
+  if [ -d "$ref" ]; then
+    open -a Aed "$ref"
+  else
+    encoded=$(/usr/bin/python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ref")
+    link="${link:+$link&}ref=$encoded"
+  fi
+done
+
+if [ -n "$link" ]; then
+  open "aed://open?$link"
+fi
