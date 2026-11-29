@@ -251,8 +251,8 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 ### 窗口结构
 
 ```text
-┌─ sidebar（系统侧栏材质）─┬─ toolbar 52pt（chrome）：[◧] 标题/分支 … [🔍 Search Files ⌘P] … [Preview|Code] [▣] ┐
-│ ● ● ●（红绿灯）           ├─ tabs 30pt（chrome）：[▢ App.tsx ×] [▢ README.md •]                                    │
+┌─ sidebar（系统侧栏材质）─┬─ toolbar 52pt（chrome）：[◧] 标题 ……… [🔍 Search Files ⌘P] ……… [▣]                    ┐
+│ ● ● ●（红绿灯）           ├─ tabs 30pt（chrome）：[▢ App.tsx ×] [▢ README.md •]                 [Preview|Code] │
 │ folder      [All|Changed] ├─ banner（按需）                                                                         │
 │ ▸ src                     │  编辑器 / 预览（background）                    ┌查找（玻璃）┐                        │
 │   App.tsx            M    │                                                 └───────────┘                        │
@@ -261,6 +261,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 └───────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+- 工具栏分三条道：开头是侧栏开关与标题（文件夹名或单文件名，一行，分支只在状态栏），中间是搜索框，结尾是终端开关。两条外道 `flex-1 basis-0` 平分剩下的宽度，所以搜索框的位置不随标题长短、不随切到哪个 Tab 变（之前两边是弹性空白，切 Tab 时搜索框左右跳，2026-11-29 改）。Preview / Code / Diff 切换放在标签栏末尾，跟着当前 Tab，像 VS Code 的编辑器操作。侧栏与终端开关不画常亮的选中底色（面板本身就看得见）。开屏页没有可报告的内容，不显示状态栏。
 - 隐藏系统标题栏，`titleBar.height = 52`，红绿灯在其中居中。侧栏显示时红绿灯在侧栏顶部，工具栏从侧栏右边开始；侧栏隐藏（或开屏、单文件窗口）时工具栏留出 `titleBar().left`。
 - 侧栏：macOS 主题下面是透明的，下面垫 `macos={{ backdrop: { material: "sidebar", blending: "behindWindow" } }}`（真机探针：View 级材质出效果，单设窗口级 `backdrop` 颜色发闷，2026-11-28）；其它主题是不透明的 `sidebar` 色。分隔线是 `border` 发丝线，拖动时变 `primary`。
 - 浮层（命令面板、查找条、缩放条、Diff 状态条）是玻璃：`glassEffect: "regular"`（macOS 26+），其它系统退回 `backdropFilter` 模糊 + 半透明 `glass`。
@@ -275,8 +276,8 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 | 界面 | 变化 | 动效 | 减弱动态效果 |
 |---|---|---|---|
 | 所有按钮 | 悬停 / 按下 | `hover`/`pressed` 洗色 `instant`；按下缩放 0.97 / 0.95 | 只有颜色变化 |
-| 工具栏 | 侧栏、终端开关 | 图标按钮 `selected` 洗色 `instant` | 同左 |
-| 工具栏 | Preview / Code / Diff 切换 | 分段控件的选中块弹簧滑过去（Tabs 指示器） | 直接跳到 |
+| 工具栏 | 侧栏、终端开关 | 悬停 / 按下洗色 `instant`（不常亮选中） | 同左 |
+| 标签栏 | Preview / Code / Diff 切换 | 分段控件的选中块弹簧滑过去（Tabs 指示器） | 直接跳到 |
 | 标签栏 | 换当前标签 | 凸起的选中面滑到新标签（Tabs 指示器）；关闭按钮淡入 `instant` | 直接跳到；关闭按钮直接出现 |
 | 标签栏 | 打开 / 关闭标签 | 无（标签条本身不动画，避免频繁开关时抖） | — |
 | 侧栏 | 展开 / 收起文件夹 | 箭头旋转 90° `base` ease-in-out；下方行由 Tree 的 `reveal` 弹簧移动 | 直接到位 |

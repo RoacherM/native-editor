@@ -540,18 +540,10 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
             <EditorToolbar
               leading={toolbarLeading}
               root={workspaceRoot}
-              branch={() => snapshot().branch}
-              changedCount={changedCount}
               activeFile={activeFile}
-              sidebarOpen={sidebarShown}
-              terminalOpen={terminalOpen}
               onToggleSidebar={actions.toggleSidebar}
               onToggleTerminal={actions.toggleTerminal}
               onQuickOpen={actions.openQuickOpen}
-              onModeChange={(m) => {
-                const cur = activeFilePath();
-                if (cur) handleModeChange(cur, m);
-              }}
             />
             <TabBar
               tabs={openTabs}
@@ -563,6 +555,11 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
               }}
               onClose={closeTab}
               onCloseOthers={closeOtherTabs}
+              activeFile={activeFile}
+              onModeChange={(m) => {
+                const cur = activeFilePath();
+                if (cur) handleModeChange(cur, m);
+              }}
             />
             <ResizablePanelGroup axis="vertical" class="flex-1 min-h-0 overflow-hidden" handleClass={DIVIDER}>
               <ResizablePanel minSize={200} class="flex-1 flex-col min-h-0 overflow-hidden bg-background">

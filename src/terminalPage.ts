@@ -62,6 +62,8 @@ def private_home(home):
         os.mkdir(home, 0o700)
     except FileExistsError:
         pass
+    except OSError as err:
+        sys.exit("aed: cannot make terminal home %s: %s" % (home, err.strerror))
     try:
         fd = os.open(home, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
     except OSError:

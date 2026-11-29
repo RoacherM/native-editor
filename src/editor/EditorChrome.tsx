@@ -51,23 +51,20 @@ function modesFor(file: LoadedFile | undefined): SegmentItem<PreviewMode>[] {
 }
 
 /**
- * The toolbar over the content column: the sidebar toggle, the window's
- * title (folder or file) and its branch, the search field, the view switcher
- * and the terminal toggle. `leading` leaves room for the traffic lights when
- * no sidebar is beside it.
+ * The toolbar over the content column, in three lanes: the sidebar toggle and
+ * the window's title (folder or file) at the start, the search field in the
+ * middle, the terminal toggle at the end. The two outer lanes share the width
+ * left over equally, so the search field stays put whatever the title is or
+ * which tab is shown. `leading` leaves room for the traffic lights when no
+ * sidebar is beside it. The branch is the status bar's.
  */
 export function EditorToolbar(props: {
   leading: Accessor<number>;
   root: Accessor<string>;
-  branch: Accessor<string>;
-  changedCount: Accessor<number>;
   activeFile: Accessor<LoadedFile | undefined>;
-  sidebarOpen: Accessor<boolean>;
-  terminalOpen: Accessor<boolean>;
   onToggleSidebar: () => void;
   onToggleTerminal: () => void;
   onQuickOpen: () => void;
-  onModeChange: (mode: PreviewMode) => void;
 }): JSX.Element {
   // Nothing open (the welcome page): no title; the page names Aed itself.
   const title = computed(() => {
@@ -75,56 +72,32 @@ export function EditorToolbar(props: {
     if (root) return path.basename(root) || root;
     return props.activeFile()?.name ?? "";
   });
-  const subtitle = computed(() => {
-    if (!props.root() || !props.branch()) return "";
-    const changed = props.changedCount();
-    return changed > 0 ? `${props.branch()} · ${changed} changed` : props.branch();
-  });
-  const modes = computed(() => modesFor(props.activeFile()));
   return (
     <WindowToolbar leading={props.leading} plane="chrome">
-      <If when={!!props.root()}>
-        <IconButton
-          testID="titlebar-toggle-sidebar"
-          icon="sidebar"
-          label="Toggle Sidebar"
-          shortcut="⌘B"
-          selected={props.sidebarOpen()}
-          onPress={props.onToggleSidebar}
-        />
-      </If>
-      <View class={`min-w-0 shrink gap-0.5 px-1 ${title() ? "" : "hidden"}`}>
-        <Text testID="toolbar-title" class={`${TEXT.headline} text-foreground truncate`}>
+      <View class="flex-1 basis-0 min-w-0 flex-row items-center gap-2">
+        <If when={!!props.root()}>
+          <IconButton
+            testID="titlebar-toggle-sidebar"
+            icon="sidebar"
+            label="Toggle Sidebar"
+            shortcut="⌘B"
+            onPress={props.onToggleSidebar}
+          />
+        </If>
+        <Text testID="toolbar-title" class={`${TEXT.headline} text-foreground truncate min-w-0 px-1`}>
           {title()}
         </Text>
-        <If when={!!subtitle()}>
-          <View class="flex-row items-center gap-1">
-            <Icon name="branch" size={12} tone="muted" />
-            <Text testID="toolbar-branch" class={`${TEXT.caption} text-muted-foreground truncate`}>
-              {subtitle()}
-            </Text>
-          </View>
-        </If>
       </View>
-      <View class="flex-1 min-w-4" />
       <SearchField testID="titlebar-quick-open" label={props.root() ? "Search Files" : "Open Recent"} keys="⌘P" onPress={props.onQuickOpen} />
-      <View class="flex-1 min-w-4" />
-      <If when={modes().length > 0}>
-        <Segmented
-          label="View"
-          items={modes()}
-          value={props.activeFile()?.mode ?? null}
-          onChange={props.onModeChange}
+      <View class="flex-1 basis-0 min-w-0 flex-row items-center justify-end">
+        <IconButton
+          testID="titlebar-toggle-terminal"
+          icon="terminal"
+          label="Toggle Terminal"
+          shortcut="⌘J"
+          onPress={props.onToggleTerminal}
         />
-      </If>
-      <IconButton
-        testID="titlebar-toggle-terminal"
-        icon="terminal"
-        label="Toggle Terminal"
-        shortcut="⌘J"
-        selected={props.terminalOpen()}
-        onPress={props.onToggleTerminal}
-      />
+      </View>
     </WindowToolbar>
   );
 }
@@ -137,7 +110,11 @@ export function TabBar(props: {
   onSelect: (path: string) => void;
   onClose: (path: string) => void;
   onCloseOthers: (path: string) => void;
+  /** The file shown: its views (Preview / Code) sit at the end of the row, as an editor's actions do. */
+  activeFile: Accessor<LoadedFile | undefined>;
+  onModeChange: (mode: PreviewMode) => void;
 }): JSX.Element {
+  const modes = computed(() => modesFor(props.activeFile()));
   // The system's context menu of a tab.
   const tabMenu = (p: string) =>
     showContextMenu([
@@ -163,6 +140,16 @@ export function TabBar(props: {
           onClose={props.onClose}
           onContextMenu={tabMenu}
         />
+        <If when={modes().length > 0}>
+          <View class="pe-1.5 shrink-0">
+            <Segmented
+              label="View"
+              items={modes()}
+              value={props.activeFile()?.mode ?? null}
+              onChange={props.onModeChange}
+            />
+          </View>
+        </If>
       </View>
     </If>
   );
@@ -204,19 +191,22 @@ export function StatusBar(props: {
   col: Accessor<number>;
 }): JSX.Element {
   const info = computed(() => describeActiveFile(props.activeFile(), props.line(), props.col()));
+  // The welcome page has nothing to report: no empty strip under it.
   return (
-    <View testID="status-bar" class="h-[22px] px-3 shrink-0 flex-row items-center gap-3 bg-status-bar border-t border-border select-none">
-      <If when={!!props.root() && !!props.branch()}>
-        <View class="flex-row items-center gap-1">
-          <Icon name="branch" size={12} tone="status" />
-          <Text class={`${TEXT.caption} text-status-bar-foreground`}>
-            {`${props.branch()}${props.changedCount() > 0 ? "*" : ""}`}
-          </Text>
-        </View>
-      </If>
-      <View class="flex-1" />
-      <Text class={`${TEXT.caption} text-status-bar-foreground truncate tabular-nums`}>{info()}</Text>
-    </View>
+    <If when={!!props.root() || !!props.activeFile()}>
+      <View testID="status-bar" class="h-[22px] px-3 shrink-0 flex-row items-center gap-3 bg-status-bar border-t border-border select-none">
+        <If when={!!props.root() && !!props.branch()}>
+          <View class="flex-row items-center gap-1">
+            <Icon name="branch" size={12} tone="status" />
+            <Text class={`${TEXT.caption} text-status-bar-foreground`}>
+              {`${props.branch()}${props.changedCount() > 0 ? "*" : ""}`}
+            </Text>
+          </View>
+        </If>
+        <View class="flex-1" />
+        <Text class={`${TEXT.caption} text-status-bar-foreground truncate tabular-nums`}>{info()}</Text>
+      </View>
+    </If>
   );
 }
 

@@ -599,17 +599,17 @@ async function editTab(app: TestApp, text: string): Promise<void> {
 }
 
 // The run's terminal homes go when the tests end: the test itself cannot write files, so an
-// app's PTY does it, from a home of its own inside the one it removes (a shell's history is
-// written on exit, into a folder already gone; never the user's). `afterAll` waits for the
-// promise its body returns.
+// app's PTY does it, from a home of its own next to the ones it removes (it exists whether or
+// not a terminal test ran; its history is written on exit, into a folder already gone; never
+// the user's). `afterAll` waits for the promise its body returns.
 afterAll((async () => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 1280,
     height: 800,
-    host: { params: { terminalHome: `${TERMINAL_HOME}/cleanup` } },
+    host: { params: { terminalHome: `${TERMINAL_HOME}-cleanup` } },
   });
-  await runInTerminal(app, `cd / && rm -rf ${TERMINAL_HOME} ${TERMINAL_HOME}-link`, "HOME_REMOVED");
+  await runInTerminal(app, `cd / && rm -rf ${TERMINAL_HOME} ${TERMINAL_HOME}-link ${TERMINAL_HOME}-cleanup`, "HOME_REMOVED");
 }) as () => void);
 
 describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
@@ -1674,6 +1674,32 @@ describe("quit guard (I-016)", () => {
     await app.waitFor("text:main.ts");
     await runCommand(app, "File: Quit Aed");
     await quitLeaves(app);
+  });
+});
+
+describe("window chrome stays put", () => {
+  test("the toolbar holds only the title, search and the two panel toggles; views switch in the tab row", async () => {
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+    });
+    await app.waitFor("text:main.ts");
+    expect(app.shows("id:toolbar-branch")).toBe(false); // the branch is the status bar's
+    await app.press("text:guide.md");
+    await app.waitFor("id:tab-bar >> id:mode-preview");
+    // A file with one view: the tab row has no switch, the toolbar keeps its search field.
+    await app.press("text:main.ts");
+    await app.waitFor("id:preview-editor");
+    expect(app.shows("id:mode-preview")).toBe(false);
+    expect(app.shows("id:titlebar-quick-open")).toBe(true);
+  });
+
+  test("the welcome page has no status bar", async () => {
+    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    await app.waitFor("id:welcome-panel");
+    expect(app.shows("id:status-bar")).toBe(false);
   });
 });
 
