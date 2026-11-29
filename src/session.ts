@@ -29,8 +29,8 @@ export type WindowEvent =
  * without a row; `App.test.tsx` replays every cell through the functions
  * below, so the table cannot drift from the code App runs.
  * `drop-file` is any file dragged onto this window: it opens here as a tab
- * and the mode stays. `click-file` is an external click (Finder, Herdr,
- * `AED_OPEN_FILE`, I-007): always a tree-less window.
+ * and the mode stays. `click-file` is an external click (Finder, Open With,
+ * `aed://open`, `host.params.openFile`; I-007): always a tree-less window.
  * `reopen-current-folder` needs a folder; from `home` / `loose` it behaves
  * as `open-folder`.
  */

@@ -89,7 +89,9 @@ export function parseRecentWorkspaces(raw: string | null): string[] {
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+    // Lists saved before 5018dfa may hold a folder with Finder's trailing slash next to it without.
+    const folders = parsed.filter((x): x is string => typeof x === "string" && x.length > 0).map(folderPathOf);
+    return [...new Set(folders)].filter((f) => f !== "/");
   } catch {
     // ub-check: allow no-silent-fallback: a corrupt saved list shows as an empty Recent (DESIGN.md「术语与边界」), and the next folder opened writes a good one
     return [];

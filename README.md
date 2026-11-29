@@ -74,7 +74,7 @@ Aed classifies every file by extension, content signature, and byte stream (`src
   - An Xcode-style welcome page (Open Folder…, Recent), a Settings window (`⌘,`) grouped as System Settings groups its panes, and several windows in one process (`⌘⇧N`).
   - A `760 × 520pt` minimum window size (the window's own `minSize`) so panes never collapse or overlap; closing a window or quitting with unsaved tabs asks first.
 - **Interactive Multi-Tab PTY Terminal**:
-  - Real pseudo-terminal sessions spawned via Python `pty.fork()` (`src/TerminalPane.tsx`), supporting `cd` working directory sync, ANSI escape filtering, 50-entry command history (`↑`/`↓`), `Ctrl-C` (`\x03`), and `Ctrl-D` (`\x04`).
+  - A real TTY: xterm.js draws it in a WebView and a Python `pty.fork()` bridge runs your login shell (`src/TerminalPane.tsx`, `src/terminalPage.ts`), so `vim`, `less`, `top`, Ctrl-C, Tab completion and the shell's own history work as in any terminal; each tab keeps its scrollback, and a shell you have not typed into follows the folder you open.
   - Switch between installed shells (`zsh`, `fish`, `bash`, `nu`, `sh`) directly from the terminal header or Settings (`⌘,`).
   - Automatically inherits `font-family` and `font-size` from `~/.config/ghostty/config` when present.
 - **Themes**:
@@ -118,7 +118,9 @@ flowchart LR
 
 | Path | Responsibility |
 |---|---|
-| [`App.tsx`](App.tsx) | App shell (menu bar, shortcuts, quit, external opens, new windows) and `EditorWindow` (titlebar, `ResizablePanelGroup`, tabs, dialogs) |
+| [`App.tsx`](App.tsx) | The app root: its windows (editor windows, Settings, the UI gallery), opening from Finder and `aed://`, quitting |
+| [`src/app/shell.ts`](src/app/shell.ts) | The menu bar and shortcuts every window shares, and where an external open goes |
+| [`src/editor/`](src/editor) | One editor window (`EditorWindow`: workspace, tabs, terminal, toolbar, status bar) |
 | [`src/windows.ts`](src/windows.ts) | Open windows, the active window, where an external open goes, and the per-window quit check |
 | [`src/preferences.ts`](src/preferences.ts) | Theme, font, shell and Recent, shared by every window |
 | [`src/workspace.ts`](src/workspace.ts) | Directory scanner, Git status/diff runner, external file references and `aed://open` links |

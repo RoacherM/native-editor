@@ -1,5 +1,5 @@
 import path from "path";
-import { describe, expect, open as openApp, test } from "nsh/test";
+import { afterAll, describe, expect, open as openApp, test } from "nsh/test";
 import {
   classifyFile,
   formatHexDump,
@@ -597,6 +597,20 @@ async function editTab(app: TestApp, text: string): Promise<void> {
   await app.type("id:preview-editor", text);
   await app.waitUntil(() => showsEdited(app), { timeout: 3000 });
 }
+
+// The run's terminal homes go when the tests end: the test itself cannot write files, so an
+// app's PTY does it, from a home of its own inside the one it removes (a shell's history is
+// written on exit, into a folder already gone; never the user's). `afterAll` waits for the
+// promise its body returns.
+afterAll((async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 800,
+    host: { params: { terminalHome: `${TERMINAL_HOME}/cleanup` } },
+  });
+  await runInTerminal(app, `cd / && rm -rf ${TERMINAL_HOME} ${TERMINAL_HOME}-link`, "HOME_REMOVED");
+}) as () => void);
 
 describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
   test("clean launch without workspace hides file tree, shows Aed welcome panel, and migrates legacy storage", async () => {
@@ -2193,6 +2207,11 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
   });
 
   test("nsh.json grants no network hosts, no remote web pages and no launch environment, and claims aed://", () => {
+    // Nothing in Aed exits the process itself, shows the file picker or opens a dialog window (I-028).
+    const caps = manifest.capabilities as Record<string, unknown>;
+    expect(caps.picker).toBeUndefined();
+    expect((caps.process as Record<string, unknown>).exit).toBeUndefined();
+    expect(manifest.capabilities.windows.kinds).toEqual(["normal"]);
     expect(manifest.capabilities.network.hosts).toEqual([]);
     expect(manifest.capabilities.webview.hosts).toEqual([]);
     expect(manifest.capabilities.process.env.filter((name) => /^(AED|NATIVE_EDITOR)_/.test(name))).toEqual([]);
@@ -2430,6 +2449,19 @@ describe("races and silent failures (I-017)", () => {
       height: 800,
       storage: { "aed.recentWorkspaces": JSON.stringify(["/r/a", "/r/b"]) },
       host: { params: { workspaceRoot: FIXTURE_ROOT } },
+    });
+    await app.waitFor("text:main.ts");
+    const expected = JSON.stringify([FIXTURE_ROOT, "/r/a", "/r/b"]);
+    await app.waitUntil(() => app.storage()["aed.recentWorkspaces"] === expected, { timeout: 3000 });
+  });
+
+  test("a Recent list saved before folders lost their trailing slash keeps one entry per folder", async () => {
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      storage: { "aed.recentWorkspaces": JSON.stringify(["/r/a/", "/r/a", "/", "/r/b//"]) },
+      host: { params: { workspaceRoot: `${FIXTURE_ROOT}/` } },
     });
     await app.waitFor("text:main.ts");
     const expected = JSON.stringify([FIXTURE_ROOT, "/r/a", "/r/b"]);

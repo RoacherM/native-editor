@@ -31,7 +31,7 @@ const MAX_COLS = 1000;
  * the shell.
  */
 export const PTY_BRIDGE_PY = `
-import base64, fcntl, os, pty, select, signal, stat, struct, sys, termios
+import base64, fcntl, os, pty, select, signal, struct, sys, termios
 
 def set_size(fd, rows, cols):
     try:
@@ -62,10 +62,16 @@ def private_home(home):
         os.mkdir(home, 0o700)
     except FileExistsError:
         pass
-    info = os.lstat(home)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+    try:
+        fd = os.open(home, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    except OSError:
         sys.exit("aed: terminal home %s is not a folder of this user" % home)
-    os.chmod(home, 0o700)
+    try:
+        if os.fstat(fd).st_uid != os.getuid():
+            sys.exit("aed: terminal home %s is not a folder of this user" % home)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
     return home
 
 def start(argv):

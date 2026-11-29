@@ -28,7 +28,7 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 
 ### 网络与网页权限（`nsh.json` `capabilities.network` / `webview`，I-018）
 
-两项都是 `{ "hosts": [] }`：App 不联网，也不显示任何远程网页。依据（`nsh 0.4.0` 文档「Sandbox and capabilities」与 `nsh-core` `access.rs`，并用整套 `nsh test --trace` 核对没有任何 `is not granted` 拒绝）：
+两项都是 `{ "hosts": [] }`：App 不联网，也不显示任何远程网页。依据（`nsh 0.4.0` 文档「Sandbox and capabilities」与 `nsh-core` `access.rs`，`nsh 0.6.1` 下用整套 `nsh test --trace` 重新核对没有任何 `is not granted` 拒绝；状态栏那条与 Aed 无关，见踩坑 16）：
 
 - `webview.hosts` 只管 WebView 的 `src` 与顶层跳转。`"webview": { "hosts": [] }` 仍允许 `html` 内联页面与 `about:blank`，所以 Markdown 预览、Mermaid 离屏渲染器和以后的本地 HTML 终端 WebView（xterm.js）都不受影响；去掉整个 `webview` 键才会让 `html` 也被拒。页面自己的子资源（脚本、图片、XHR）不归它管，由各页面的 CSP 管。
 - `network.hosts` 管 `fetch`、WebSocket、远程图片与视频源。`<Image>` 的 `blob:` URL 在进核心前已换成 `data:` 源（trace 里是 `data:image/png;nsh-key=…`），`<Video src={绝对路径}>` 不含 `://`，两者都按「app 自己的文件」放行（`allows_media`）。App 里没有 `fetch` / `WebSocket` / `net`。
@@ -129,7 +129,7 @@ Aed 的行为由下面 14 个状态机决定（#8 是多窗口后新的外部打
 | 7 | 窗口启动 | 先读 Recent（之后才记入启动目录）；两路并行：扫描初始目录（`refresh`）；打开 `WindowLaunch.files` → 读偏好（整个 App 一次，`loadPreferences`）→ 读 Ghostty 后再套一次主题 | `EditorWindow` `appInitialized`；`src/preferences.ts` `recentLoaded` / `loading` | 隐式，每个窗口跑一次 |
 | 8 | 外部打开分发 | 收到一批（`openFiles` / `aed://open`）→ 逐个解析（文件 / 文件夹 / 找不到）→ 按 `planExternalOpen` 放进窗口 | `App.tsx` `openFromOutside`；`src/windows.ts` `planExternalOpen` | 显式，纯函数有测试。见「窗口与外部打开」 |
 | 9 | 终端会话 | 未启动 → 启动中（输入排队）→ 运行（未用 / 已用）→ 退出；关最后一个 Tab 立即重开 | `src/TerminalPane.tsx` `TerminalModel.sessions`、`PtySession.cwd` / `.used` / `.gate` / `.exitCode` | 半显式。面板第一次显示时才挂载终端 WebView 并启动 Shell（启动时没有隐藏的登录 Shell，也不起 WebKit 进程）；之后 WebView 不再卸载。已结束的 Tab 里按任意键（终端应答除外）当场启动一个新 Shell。启动中输入先排队（`createInputGate`）：Shell 第一次输出后安静 200 毫秒（`SHELL_QUIET_MS`）或满 3 秒（`SHELL_READY_MAX_MS`）才放行；终端应答（`isTerminalReport`：DA、光标位置、焦点、颜色查询等）不排队、直接写给发问的程序。「用过」由页面 `input` 消息判定，终端应答不算。没用过的 Shell 跟随打开的目录（`shouldFollowCwd`、`followFolder`）；用过的保留目录与进程。换 Shell：偏好设置改默认 Shell 时只换没用过的 Tab（`adoptShell`）；下拉框里选 Shell，当前 Tab 没用过就换掉，用过就在新 Tab 里开这个 Shell（`pickShell`），用过的会话从不被杀。重启后旧 Shell 迟到的输出与 `exit` 不再进入新会话（`readBridge` / `endSession` 只认当前会话）。退出行写 `[<标题>] session ended (exit <码>)`，码来自桥的 `X` 帧 |
-| 10 | 浮层 | 命令面板（关 / `files` / `commands`）、偏好设置、查找栏 | `commandOpen` + `commandMode`、`fontDialogOpen`、`findOpen` / `findShown` | 隐式。查找栏属于编辑器：只在编辑器视图上显示（切到预览类 Tab 时隐藏，回来再显示）；`⌘F` 只在编辑器有焦点时打开（终端、预览里按不打开），显示时 `⌘F` 关闭；查找框里按 Esc 关闭；关闭后焦点回到编辑器 |
+| 10 | 浮层 | 命令面板（关 / `files` / `commands`）、偏好设置、查找栏 | `commandOpen` + `commandMode`、设置窗口（`Window.open` id `settings`，全 App 一个）、`findOpen` / `findShown` | 隐式。查找栏属于编辑器：只在编辑器视图上显示（切到预览类 Tab 时隐藏，回来再显示）；`⌘F` 只在编辑器有焦点时打开（终端、预览里按不打开），显示时 `⌘F` 关闭；查找框里按 Esc 关闭；关闭后焦点回到编辑器 |
 | 11 | 文件树视图 | `all` / `changed`，展开项，选中项 | `filterMode`、`expandedIds`、`selectedPath`；扫描结果 `snapshot` | 隐式。切换或关闭工作区时一起重置。扫描只认最新一次，且发起时的根目录仍是当前目录（`refresh` 由 `src/session.ts` `latestScans` 生成：代号与根目录都比对；单测用可控 Promise 锁住，不再靠 fsmonitor 拖慢 `git status`——I-023 起 fsmonitor 被关掉，那条 E2E 已测不出竞态，I-027）：旧目录的慢扫描结束后不会覆盖新目录的文件树、Git 徽章、`⌘P` 列表和分支。`Changed` 列表含 git 报 `D`、磁盘上已没有的文件（排在最后），点开显示它被删掉的 diff。外部改名时跟着迁移（见 #14） |
 | 12 | 窗口与关窗 | 打开 → 关窗确认中 → 已关；最后一个窗口关掉时退出 | `EditorWindow` `closePress`；`src/windows.ts` 登记表 | 半显式。最小尺寸 `760×520` 是窗口自己的 `minSize`（AppKit 管），不再在 JS 里纠正 |
 | 13 | 偏好设置 | 默认值 → 已存值 → Ghostty 补齐 | `src/preferences.ts` `loadPreferences` | 隐式，正常。所有窗口共用 |
@@ -149,7 +149,7 @@ Aed 的行为由下面 14 个状态机决定（#8 是多窗口后新的外部打
    - 未知扩展名文件按前 4 KB 判定，含 `\0` 字节则归类为 `binary`，展示只读 4 KB Hex + ASCII 视图。
    - **文件大小上限（`src/workspace.ts` `readFileBytesAndSize`，I-017）**：`MAX_EDITABLE_BYTES = 8 MiB`（`nsh 0.4.0` `fs.writeFile` 最多写 8 MiB，更大的文件本来也存不回去）。不超过上限的文件整读。超过上限的非图片文件不整读：先读前 4 KB（`BINARY_HEAD_BYTES`）判定，二进制只留这 4 KB 给 Hex 视图；文本读前 256 KiB（`LARGE_TEXT_HEAD_BYTES`）只读显示，`readOnly = "Larger than 8 MB — showing the first 256 KB, read-only"`（`id:read-only-banner`，永不写回）。`nsh 0.4.0` 的 `fs/promises` 没有部分读取，所以开头的字节由已授权的 `python3` 读出、以十六进制经 stdout 传回（`readFileHead`）。图片仍整读（`blob:` 需要全部字节；`fs.readFile` 超过 64 MiB 会失败，失败显示在 `id:open-error-banner`）。
    - **文本解码与保存回写（`src/workspace.ts` `decodeUtf8` / `encodeUtf8` / `saveFileText`）**：文本按 UTF-8 严格解码（`TextDecoder("utf-8", { fatal: true, ignoreBOM: true })`，开头的 BOM 先剥掉并记在 `LoadedFile.bom`）。解码失败（GBK、Latin-1 等）时用替换字符显示，但副本标为只读（`readOnly = "Not UTF-8 — opened read-only"`）：编辑器 `readOnly`，编辑区上方显示 `id:read-only-banner`，永远不写回。保存写入 UTF-8 字节，`bom` 为真时先写回 BOM。保存后由新字节重算派生数据：表格行、SVG 的 `blobUrl` 与尺寸；`diffPatch` 清空（`.diff`/`.patch` 文件除外，它就是正文），下次进入 Diff 时重新拉取，保存时正处于 Diff 的 Tab 立即重拉。不透明类型从不写回（见「状态机清单」#4）。
-2. **模式胶囊按钮显示规则（`App.tsx` `hasRichPreview`）**：
+2. **模式胶囊按钮显示规则（`src/editor/EditorChrome.tsx` `hasRichPreview` / `modesFor`）**：
    - 仅对具备富预览能力的格式（`markdown`、`mermaid`、`table`、`html`、`image/svg+xml`）显示 `Preview` / `Code`（或 `Markdown`）切换按钮；当从左侧 `Changed` 列表以 `diff` 模式打开普通源码文件时，显示 `Diff` / `Code` 切换按钮；普通代码与二进制文件隐藏多余模式按钮。
 3. **Mermaid 离屏光栅化流水线（`src/mermaid.tsx`）**：
    - 独立 `.mmd` / `.mermaid` 文件预览使用 `MermaidDiagramBlock`；Markdown 内的 ` ```mermaid ` 代码块由预览页在 WebView 内直接渲染为 SVG（见下条），两条路径共享 `buildMermaidConfig()` 生成的同一份 `mermaid.initialize` 配置，两条路径都用 `securityLevel: "strict"`（I-018 前独立 `.mmd` 用的是 `"loose"`：标签里的 HTML 与 `click` 回调会在渲染器 WebView 里执行）。
@@ -378,7 +378,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 | 检查项 | 命令 | 基准指标（macOS arm64，`nsh 0.6.1`，2026-11-28） |
 |---|---|---|
 | 类型检查 | `nsh check` | ~0.2s，0 errors |
-| 单测与桌面无头 E2E | `nsh test --trace` | 103 项约 110s（多数时间花在真实 Shell 与磁盘轮询的 E2E 上；102 项通过，UTF-8 那条受本机 zsh 历史影响，见踩坑 16），覆盖 10 类文件预览、Mermaid 渲染、主题切换、Ghostty 解析、PTY 桥帧协议与真实 Shell |
+| 单测与桌面无头 E2E | `nsh test --trace` | 全部通过，约 2 分钟（多数时间花在真实 Shell 与磁盘轮询的 E2E 上；测试 Shell 用临时 `HOME`，不读写用户的 Shell 历史，I-021），覆盖 10 类文件预览、Mermaid 渲染、主题切换、Ghostty 解析、PTY 桥帧协议与真实 Shell |
 | xterm 运行时可重复构建 | `sh scripts/build-xterm-vendor.sh` 跑两次 | 两次 `src/xtermVendor.generated.ts`、`dist/build.json`、`THIRD_PARTY_NOTICES.txt` 字节相同（buildId `ed1b8747c37e669e`，bun 1.4.3） |
 | 桌面真机窗口测试 | `nsh test App.tsx --target macos` | AppKit 真机窗口逐步交互验证 |
 | 界面截图检查 | `.scratch/shots.test.tsx`、`shots2.test.tsx`（`--target macos`，只启动不输入） | 2026-11-28：浅色 / 深色的欢迎页、工作区、代码、Markdown、图片、表格、设置窗口、组件陈列。修掉：主按钮浅色下黑字、主题卡选中框被裁、默认字体未安装退回比例字体。没截：要点按才出现的浮层（命令面板、查找条、右键菜单、终端），留给真机手测 |

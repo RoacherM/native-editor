@@ -60,7 +60,6 @@ export interface TerminalPaneProps {
   shellPath?: Accessor<string>;
   theme?: Accessor<EditorTheme>;
   onShellChange?: (shellPath: string) => void;
-  onFileOpen?: (filePath: string) => void;
 }
 
 export interface ExternalTerminalApp {

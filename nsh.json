@@ -332,7 +332,6 @@
         "sips",
         "osascript"
       ],
-      "exit": true,
       "env": [
         "SHELL",
         "USER",
@@ -346,7 +345,6 @@
       ]
     },
     "clipboard": true,
-    "picker": true,
     "openUrl": true,
     "host": true,
     "webview": {
@@ -358,8 +356,7 @@
     "application": true,
     "windows": {
       "kinds": [
-        "normal",
-        "dialog"
+        "normal"
       ]
     },
     "homeDir": true

@@ -316,7 +316,8 @@ export function hostParam(key: string): string {
  */
 export function launchFromHostParams(): WindowLaunch {
   const openFile = hostParam("openFile");
-  return { root: hostParam("workspaceRoot"), files: openFile ? [openFile] : [] };
+  const root = hostParam("workspaceRoot");
+  return { root: root ? folderPathOf(root) : "", files: openFile ? [openFile] : [] };
 }
 
 /** The most references one `aed://open` link may name (`scripts/aed` sends one per argument). */
