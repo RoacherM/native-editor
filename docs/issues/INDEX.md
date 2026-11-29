@@ -11,7 +11,7 @@ Agent 自动处理规则：只认领 `ready` 栏的条目；修完用 `git commi
 
 | ID | 优先级 | 子系统 | 标题 | 验证命令 |
 |---|---|---|---|---|
-| I-021 | P1 | `App.test.tsx` | E2E 终端测试用本机真实登录 Shell 与 `HOME`：测试命令写进 `~/.zsh_history`，zsh-autosuggestions 的建议让「UTF-8 split across input frames…」在镜像里出现 `�` 而失败（DESIGN 踩坑 16）。给测试 Shell 一个临时 `HOME` / `HISTFILE`（或 `zsh -f`），不污染用户历史 | `nsh test --filter "UTF-8 split across input"` |
+| I-021 | P2 | `App.test.tsx` | E2E 终端测试用本机真实登录 Shell 与 `HOME`，测试命令会写进用户的 `~/.zsh_history`。给测试 Shell 一个临时 `HOME` / `HISTFILE`，不污染用户环境（需要一个只供测试的启动参数，先定接口） | `nsh test --filter "a resize from the page"` 后 `~/.zsh_history` 不变 |
 | I-022 | P1 | `src/themes.ts` · `nsh.json` · `src/ui/` | 主题改为 token：8 套主题生成 `Theme` 交给 `setTheme()`（0.6.1 已有），约 180 处 `style={{ theme().ui.* }}` 换成 token 类名；默认主题改为 macOS 原生风格（`theme-apple` 色板、系统字体、侧栏材质），Industrial 保留为可选主题（用户已选方案 A） | `nsh check && nsh test` + 浅色/深色截图 |
 
 ## 2. Needs Decision（等用户拍板）

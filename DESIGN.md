@@ -287,7 +287,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
    - `Application.quit()` 在无头运行里什么都不做（`quit` 监听也不跑），所以 `quitNow` 先 `host.post("aed.quitting")`，测试读 `app.host.posts()`。
    - `os.homedir()` 需要 `capabilities.homeDir: true`；声明了 capabilities 的 App 还要 `application: true`（菜单栏）和 `windows`（`<Window>` / `Window.open`）。每个无头 App 都会报一条 `the status bar is not granted`，与 Aed 无关（空 App 也报）。
    - `Window.setFrame` / `setTitleBar` / `setTitle` / `orderFront` 已删除，换成 `<Window>` 的属性、`WindowRef.set()` 与 `focus()`。
-   - E2E 测试用的是本机真实的登录 Shell 与 `HOME`：测试命令会进 `~/.zsh_history`，装了 zsh-autosuggestions 时，「UTF-8 split across input frames」那条会因历史里的建议（从半个字符开始）在镜像里出现 `�` 而失败。不是 Aed 的解码问题（`/usr/bin/python3` 直接驱动 zsh 可复现），记为待办。
+   - 「UTF-8 split across input frames」只送出半个字符（第一帧）时，zsh 的行编辑器会自己把这半个字符重绘出来（镜像里是 `~ ho �`，清空历史也一样），那是 Shell 的输出，不是 Aed 解码错。测试只要求 Aed 解码的含「中」的输出行没有 `�`。另：E2E 用的是本机真实的登录 Shell 与 `HOME`，测试命令会写进用户的 Shell 历史（I-021）。
 
 ---
 

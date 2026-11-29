@@ -2581,7 +2581,10 @@ describe("terminal: xterm WebView, frame protocol & PTY bridge (I-019)", () => {
     // 9000 bytes of output: the PTY hands them over in reads that cut characters.
     await runInTerminal(app, "printf '中%.0s' $(seq 1 3000); echo", "CJK_DONE");
     expect(showsText(app, "中".repeat(3000))).toBe(true);
-    expect(app.texts().some((t) => t.includes("\ufffd"))).toBe(false);
+    // The lines Aed decoded from cut output frames. Not every line: while only the first
+    // frame has arrived, zsh's line editor redraws the half-typed character itself
+    // (`~ ho �`, its own output, the same with an empty history; DESIGN.md 踩坑 16).
+    expect(app.texts().some((t) => t.includes("中") && t.includes("\ufffd"))).toBe(false);
   });
 
   test("while the terminal has the keyboard, ⌘K clears it and ⌘F opens no find bar", async () => {
