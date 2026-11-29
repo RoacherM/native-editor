@@ -2,6 +2,7 @@
 target/
 .metrics/
 .scratch/
+.deja/
 node_modules/
 .DS_Store
 vendor/ghostty-vt/

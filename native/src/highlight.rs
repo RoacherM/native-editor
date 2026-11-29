@@ -323,14 +323,6 @@ fn resolve_token(scopes: &ScopeStack, token_text: &str, after_dot: bool) -> Toke
     TokenScanOutcome { role, is_dot }
 }
 
-fn utf16_col(line: &str, byte_idx: usize, ascii: bool) -> u32 {
-    if ascii {
-        byte_idx as u32
-    } else {
-        line[..byte_idx].encode_utf16().count() as u32
-    }
-}
-
 fn emit_span(out: &mut Vec<u32>, line_idx: u32, start_col: u32, end_col: u32, role: u32) {
     if role == 0 || start_col >= end_col || out.len() + 4 > MAX_DECORATIONS * 4 {
         return;
@@ -348,6 +340,34 @@ struct LineEmitCtx<'a> {
     ascii: bool,
     line_idx: u32,
     after_dot: bool,
+    last_byte: usize,
+    last_u16: u32,
+}
+
+impl<'a> LineEmitCtx<'a> {
+    fn new(content: &'a str, line_idx: u32) -> Self {
+        Self {
+            content,
+            ascii: content.is_ascii(),
+            line_idx,
+            after_dot: false,
+            last_byte: 0,
+            last_u16: 0,
+        }
+    }
+
+    fn utf16_col(&mut self, byte_idx: usize) -> u32 {
+        if self.ascii {
+            return byte_idx as u32;
+        }
+        if byte_idx < self.last_byte {
+            self.last_byte = 0;
+            self.last_u16 = 0;
+        }
+        self.last_u16 += self.content[self.last_byte..byte_idx].encode_utf16().count() as u32;
+        self.last_byte = byte_idx;
+        self.last_u16
+    }
 }
 
 fn emit_segment(
@@ -362,13 +382,9 @@ fn emit_segment(
     }
     let slice = &ctx.content[start..end];
     let outcome = resolve_token(scopes, slice, ctx.after_dot);
-    emit_span(
-        out,
-        ctx.line_idx,
-        utf16_col(ctx.content, start, ctx.ascii),
-        utf16_col(ctx.content, end, ctx.ascii),
-        outcome.role,
-    );
+    let start_col = ctx.utf16_col(start);
+    let end_col = ctx.utf16_col(end);
+    emit_span(out, ctx.line_idx, start_col, end_col, outcome.role);
     if !slice.trim().is_empty() {
         ctx.after_dot = outcome.is_dot;
     }
@@ -390,12 +406,7 @@ fn parse_single_line(
         return;
     };
     let content = &line_with_nl[..content_len];
-    let mut ctx = LineEmitCtx {
-        content,
-        ascii: content.is_ascii(),
-        line_idx,
-        after_dot: false,
-    };
+    let mut ctx = LineEmitCtx::new(content, line_idx);
     let mut cursor = 0usize;
     for (idx, op) in ops {
         emit_segment(&mut ctx, scopes, cursor, idx.min(content_len), out);

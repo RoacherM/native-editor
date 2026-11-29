@@ -130,6 +130,7 @@ export type GuardedAction = "close-tab" | "close-folder" | "switch-folder" | "qu
 export interface UnsavedGuard {
   action: GuardedAction;
   dirtyPaths: string[];
+  dirtyTabIds?: string[];
   onProceed: () => void;
 }
 
@@ -147,9 +148,8 @@ export function unsavedQuestion(action: GuardedAction, names: string): string {
 
 /**
  * The window title while tabs have unsaved edits ends with this (macOS's own
- * wording). `scripts/finder_bridge.m` reads it: the close button and system
- * quits (Dock, logout) of an edited window go to the Quit menu item, which
- * asks first (DESIGN.md「术语与边界」).
+ * wording). Visually marks unsaved state in the titlebar; native quit/close
+ * interception uses `nsh/desktop` `Application.setQuitRequestOptions` / `quitRequest`.
  */
 export const EDITED_TITLE_SUFFIX = " — Edited";
 
@@ -214,11 +214,10 @@ export function serialize(task: () => Promise<void>): () => Promise<void> {
 export const QUIT_SETTLE_MS = 2000;
 
 /**
- * An approved quit (I-016). `setApproved(true)` drops the window's edited mark
- * so the native guard (`scripts/finder_bridge.m`) lets this quit through; the
- * exit runs on the next turn, after the title has changed. When the exit
- * throws, or the process is still here `settleMs` later (the host cancelled
- * it), the approval ends and the guard is armed again.
+ * An approved quit (I-016). `setApproved(true)` clears the dirty title marker
+ * and calls `exitProcess` (`Application.quit()` on desktop, `process.exit(0)`
+ * headless) on the next turn. When exit throws, or the process is still here
+ * `settleMs` later (e.g. a later quit is blocked), the guard arms again.
  */
 export function runApprovedQuit(
   setApproved: (approved: boolean) => void,

@@ -7,21 +7,24 @@ import {
   canSaveFile,
   detectRenames,
   deferOutOfEffect,
+  DiskConflictError,
   emptySnapshot,
   externalFileCandidates,
+  FILE_CONFLICT_REASON,
   getPreloadedFile,
   loadFile,
   loadTabFile,
   MAX_EDITABLE_BYTES,
   MAX_PREVIEW_HEAD_BYTES,
+  moreItemsNotice,
   nextPollDelayMs,
   normalizeExternalFilePath,
   onceAsync,
   readGitStatus,
   resolveExternalFileReference,
+  saveFileText,
   scanWorkspace,
   statDisk,
-  syncWindowStateFile,
   warmWorkspaceFiles,
   watchActiveInterval,
   withGitStatus,
@@ -35,10 +38,17 @@ interface FakeFsEntry {
   bytes?: Uint8Array;
   mtimeMs?: number;
   size?: number;
+  ino?: number;
 }
 
 function makeFakeIo(initial: Record<string, FakeFsEntry> = {}) {
   const entries = new Map<string, FakeFsEntry>(Object.entries(initial));
+  let nextIno = 100;
+  const ensureIno = (hit: FakeFsEntry): number => {
+    if (hit.ino === undefined) hit.ino = ++nextIno;
+    return hit.ino;
+  };
+  for (const hit of entries.values()) ensureIno(hit);
   let statCalls = 0;
   let readFileCalls = 0;
   let headCalls: Array<{ path: string; count: number }> = [];
@@ -87,6 +97,7 @@ function makeFakeIo(initial: Record<string, FakeFsEntry> = {}) {
         bytes,
         size: bytes.byteLength,
         mtimeMs: (prev?.mtimeMs ?? 1000) + 10,
+        ino: prev?.ino ?? ++nextIno,
       });
     },
     rename: async (from: string, to: string) => {
@@ -102,7 +113,11 @@ function makeFakeIo(initial: Record<string, FakeFsEntry> = {}) {
     },
     mkdir: async (p: string) => {
       const norm = path.normalize(p);
-      if (!entries.has(norm)) entries.set(norm, { kind: "dir", mtimeMs: 1000 });
+      if (!entries.has(norm)) entries.set(norm, { kind: "dir", mtimeMs: 1000, ino: ++nextIno });
+    },
+    fileId: async (p: string) => {
+      const hit = entries.get(path.normalize(p));
+      return hit && hit.kind !== "unreadable" ? `1:${ensureIno(hit)}` : null;
     },
     readdirDirents: async (dir: string) => {
       inFlightReaddir += 1;
@@ -469,23 +484,41 @@ describe("L1.1 Git lock safety, isGitRepo, bounded scanDirectory & O(K) detectRe
 
   test("detectRenames finds 1-to-1 same-kind renames in O(K) and ignores ambiguous multi-changes", () => {
     const before: WorkspaceEntry[] = [
-      { path: "/w/a.ts", relPath: "a.ts", name: "a.ts", isDirectory: false },
+      { path: "/w/a.ts", relPath: "a.ts", name: "a.ts", isDirectory: false, fileId: "1:10" } as WorkspaceEntry,
       {
         path: "/w/sub",
         relPath: "sub",
         name: "sub",
         isDirectory: true,
-        children: [{ path: "/w/sub/old.md", relPath: "sub/old.md", name: "old.md", isDirectory: false }],
+        fileId: "1:20",
+        children: [
+          {
+            path: "/w/sub/old.md",
+            relPath: "sub/old.md",
+            name: "old.md",
+            isDirectory: false,
+            fileId: "1:30",
+          } as WorkspaceEntry,
+        ],
       },
     ];
     const after: WorkspaceEntry[] = [
-      { path: "/w/a-renamed.ts", relPath: "a-renamed.ts", name: "a-renamed.ts", isDirectory: false },
+      { path: "/w/a-renamed.ts", relPath: "a-renamed.ts", name: "a-renamed.ts", isDirectory: false, fileId: "1:10" } as WorkspaceEntry,
       {
         path: "/w/sub",
         relPath: "sub",
         name: "sub",
         isDirectory: true,
-        children: [{ path: "/w/sub/new.md", relPath: "sub/new.md", name: "new.md", isDirectory: false }],
+        fileId: "1:20",
+        children: [
+          {
+            path: "/w/sub/new.md",
+            relPath: "sub/new.md",
+            name: "new.md",
+            isDirectory: false,
+            fileId: "1:30",
+          } as WorkspaceEntry,
+        ],
       },
     ];
     expect(detectRenames("/w", before, after)).toEqual([
@@ -495,10 +528,108 @@ describe("L1.1 Git lock safety, isGitRepo, bounded scanDirectory & O(K) detectRe
 
     // File replaced by directory of new name is NOT treated as a file rename.
     const kindChanged: WorkspaceEntry[] = [
-      { path: "/w/a-dir", relPath: "a-dir", name: "a-dir", isDirectory: true, children: [] },
+      { path: "/w/a-dir", relPath: "a-dir", name: "a-dir", isDirectory: true, fileId: "1:10", children: [] } as WorkspaceEntry,
       after[1],
     ];
     expect(detectRenames("/w", before, kindChanged)).toEqual([["/w/sub/old.md", "/w/sub/new.md"]]);
+  });
+
+  test("P0-1: detectRenames rejects delete+create inode mismatches, missing fileIds, and truncated folders", () => {
+    const before: WorkspaceEntry[] = [
+      { path: "/w/old.ts", relPath: "old.ts", name: "old.ts", isDirectory: false, fileId: "1:101" } as WorkspaceEntry,
+      {
+        path: "/w/sub",
+        relPath: "sub",
+        name: "sub",
+        isDirectory: true,
+        fileId: "1:200",
+        children: [
+          { path: "/w/sub/a.ts", relPath: "sub/a.ts", name: "a.ts", isDirectory: false, fileId: "1:301" } as WorkspaceEntry,
+        ],
+      },
+    ];
+    // Different dev:ino -> delete + create, never a rename.
+    const recreated: WorkspaceEntry[] = [
+      { path: "/w/new.ts", relPath: "new.ts", name: "new.ts", isDirectory: false, fileId: "1:999" } as WorkspaceEntry,
+      before[1],
+    ];
+    expect(detectRenames("/w", before, recreated)).toEqual([]);
+
+    // Missing fileId -> fail closed (never guess a rename without identity).
+    const missingId: WorkspaceEntry[] = [
+      { path: "/w/new.ts", relPath: "new.ts", name: "new.ts", isDirectory: false } as WorkspaceEntry,
+      before[1],
+    ];
+    expect(detectRenames("/w", [{ path: "/w/old.ts", relPath: "old.ts", name: "old.ts", isDirectory: false }], missingId)).toEqual([]);
+
+    // Subfolder with truncated notice skips rename inference even if items appear 1-to-1.
+    const truncatedAfter: WorkspaceEntry[] = [
+      before[0],
+      {
+        path: "/w/sub",
+        relPath: "sub",
+        name: "sub",
+        isDirectory: true,
+        fileId: "1:200",
+        notice: moreItemsNotice(5),
+        children: [
+          { path: "/w/sub/b.ts", relPath: "sub/b.ts", name: "b.ts", isDirectory: false, fileId: "1:301" } as WorkspaceEntry,
+        ],
+      },
+    ];
+    expect(detectRenames("/w", before, truncatedAfter)).toEqual([]);
+
+    // Truncated root skips root-level rename inference while keeping untruncated subfolders.
+    const validAfter: WorkspaceEntry[] = [
+      { path: "/w/renamed.ts", relPath: "renamed.ts", name: "renamed.ts", isDirectory: false, fileId: "1:101" } as WorkspaceEntry,
+      {
+        path: "/w/sub",
+        relPath: "sub",
+        name: "sub",
+        isDirectory: true,
+        fileId: "1:200",
+        children: [
+          { path: "/w/sub/renamed-sub.ts", relPath: "sub/renamed-sub.ts", name: "renamed-sub.ts", isDirectory: false, fileId: "1:301" } as WorkspaceEntry,
+        ],
+      },
+    ];
+    expect(
+      (detectRenames as (
+        r: string,
+        b: WorkspaceEntry[],
+        a: WorkspaceEntry[],
+        opts?: { rootTruncated?: boolean },
+      ) => unknown)("/w", before, validAfter, { rootTruncated: true }),
+    ).toEqual([["/w/sub/a.ts", "/w/sub/renamed-sub.ts"]]);
+  });
+
+  test("P0-3: saveFileText throws DiskConflictError without writing when diskStamp moved and !diskChanged", async () => {
+    const io = makeFakeIo({
+      "/w": { kind: "dir" },
+      "/w/a.ts": { kind: "file", bytes: new TextEncoder().encode("v1\n"), mtimeMs: 1000 },
+    });
+    const loaded = await loadFile("/w/a.ts", "/w", undefined, undefined, undefined, io.deps);
+    // Simulate external disk edit after file was loaded.
+    io.entries.set("/w/a.ts", {
+      kind: "file",
+      bytes: new TextEncoder().encode("external\n"),
+      mtimeMs: 2000,
+    });
+
+    let caught: unknown = null;
+    try {
+      await saveFileText(loaded, "mine\n", "/w", io.deps);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught instanceof DiskConflictError).toBe(true);
+    expect((caught as Error).message).toBe(FILE_CONFLICT_REASON);
+    expect(new TextDecoder().decode(io.entries.get("/w/a.ts")?.bytes)).toBe("external\n");
+
+    // Once conflict is already acknowledged (`diskChanged: true`), saving intentionally overwrites.
+    const saved = await saveFileText({ ...loaded, diskChanged: true }, "override\n", "/w", io.deps);
+    expect(saved.diskChanged).toBe(false);
+    expect(new TextDecoder().decode(io.entries.get("/w/a.ts")?.bytes)).toBe("override\n");
   });
 });
 
@@ -583,33 +714,5 @@ describe("L1.1 async/effect primitives & window state file sync", () => {
     const ticksAtDisable = ticks;
     await new Promise((r) => setTimeout(r, 30));
     expect(ticks).toBe(ticksAtDisable);
-  });
-
-  test("syncWindowStateFile writes home, loose, and workspace state atomically into active queue dir", async () => {
-    const cacheDir = "/Users/test/Library/Caches/dev.byronwayne.aed";
-    const queueDir = `${cacheDir}/open-4242`;
-    const io = makeFakeIo({
-      [cacheDir]: { kind: "dir" },
-      [queueDir]: { kind: "dir" },
-    });
-
-    await syncWindowStateFile("home", "", { queueDir, cacheDir, deps: io.deps });
-    expect(new TextDecoder().decode(io.entries.get(`${queueDir}/state`)?.bytes)).toBe("home\n");
-
-    await syncWindowStateFile("loose", "", { queueDir, cacheDir, deps: io.deps });
-    expect(new TextDecoder().decode(io.entries.get(`${queueDir}/state`)?.bytes)).toBe("loose\n");
-
-    await syncWindowStateFile("workspace", "/Users/test/proj", { queueDir, cacheDir, deps: io.deps });
-    expect(new TextDecoder().decode(io.entries.get(`${queueDir}/state`)?.bytes)).toBe(
-      "workspace\n/Users/test/proj\n",
-    );
-
-    // Rejects queue paths outside Aed's cache dir.
-    await syncWindowStateFile("home", "", {
-      queueDir: "/tmp/open-4242",
-      cacheDir,
-      deps: io.deps,
-    });
-    expect(io.entries.has("/tmp/open-4242/state")).toBe(false);
   });
 });

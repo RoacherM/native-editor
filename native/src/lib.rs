@@ -1,14 +1,17 @@
 //! Aed's native crate: the terminal (`TerminalSession` + `aed.terminal`
-//! view), runtime design-token bridge (`setTokens`), and off-thread TextMate
-//! syntax highlighter (`highlightCode`).
+//! view), runtime design-token bridge (`setTokens`), off-thread TextMate
+//! syntax highlighter (`highlightCode`), and synchronous line gutter diff (`gutterDiff`).
 //! DESIGN.md「内置 PTY 终端与 Ghostty 配置探测」·「文件预览与 Mermaid 渲染契约」.
 
 use std::collections::BTreeMap;
 
 use nsh_core::prelude::*;
 
+pub mod diff;
 #[allow(non_camel_case_types, non_upper_case_globals, non_snake_case, dead_code, unsafe_op_in_unsafe_fn, clippy::all)]
 mod ffi;
+mod fonts;
+mod fs_ops;
 #[cfg(target_os = "macos")]
 mod grid;
 pub mod highlight;
@@ -51,9 +54,45 @@ impl ThemeTokensBridge {
             .await
             .unwrap_or_default()
     }
+
+    /// Moves an existing absolute `path` into the macOS Trash, returning `""` on
+    /// success or an error message on failure.
+    pub async fn trash_item(path: String) -> String {
+        match nsh_core::prelude::blocking(move || fs_ops::trash_path(&path)).await {
+            Ok(Ok(())) => String::new(),
+            Ok(Err(err)) => err,
+            Err(err) => err.to_string(),
+        }
+    }
+
+    /// Reveals an existing absolute `path` in Finder, returning `""` on success or
+    /// an error message on failure.
+    pub async fn reveal_in_finder(path: String) -> String {
+        match fs_ops::reveal_path(&path) {
+            Ok(()) => String::new(),
+            Err(err) => err,
+        }
+    }
+
+    /// Returns a stable `"dev:ino"` identity for an existing absolute `path`
+    /// without following symlinks, or `None` when inaccessible.
+    pub fn file_id(path: String) -> Option<String> {
+        fs_ops::file_id(&path)
+    }
+
+    /// Returns installed font family names, with common monospace families first.
+    pub fn list_installed_fonts() -> Vec<String> {
+        fonts::list_installed_fonts()
+    }
+
+    /// Computes per-line gutter diff marks between `base` and `current`,
+    /// returning flat `[start_line, end_line, kind]` triples (`1=modified, 2=added, 3=deleted`).
+    pub fn gutter_diff(base: String, current: String) -> Vec<u32> {
+        diff::gutter_diff(&base, &current)
+    }
 }
 
-/// Aed's native exports: `TerminalSession`, `setTokens`, and `highlightCode`.
+/// Aed's native exports: `TerminalSession`, `setTokens`, `highlightCode`, `trashItem`, `revealInFinder`, `fileId`, `listInstalledFonts`, `gutterDiff`.
 #[native_module("aed/native")]
 fn native(registry: &mut Registry) {
     registry.class::<session::TerminalSession>();

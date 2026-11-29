@@ -38,16 +38,17 @@ function sampleFile(filePath: string, overrides: Partial<LoadedFile> = {}): Load
     diskChanged: false,
     diskMissing: false,
     bom: false,
-    readOnly: null,
+    readOnly: overrides.readOnly ?? null,
     saveError: null,
   };
 }
 
 describe("PreviewPane, mode pills & Quick Open pure contracts", () => {
-  test("formatSearchCount formats tabular current+1/count and 0/0 when empty or unmatched", () => {
+  test("formatSearchCount formats tabular current+1/count, Invalid regex, and 0/0 when empty or unmatched", () => {
     expect(formatSearchCount(null, false)).toBe("0/0");
     expect(formatSearchCount({ count: 4, current: 0 }, false)).toBe("0/0");
     expect(formatSearchCount({ count: 0, current: null }, true)).toBe("0/0");
+    expect(formatSearchCount({ count: 0, current: 0, error: "invalid group" }, true)).toBe("Invalid regex");
     expect(formatSearchCount({ count: 5, current: 0 }, true)).toBe("1/5");
     expect(formatSearchCount({ count: 5, current: 2 }, true)).toBe("3/5");
   });
@@ -95,6 +96,35 @@ describe("PreviewPane, mode pills & Quick Open pure contracts", () => {
       dirty: true,
     });
     expect(resolveDiffInputs(cleanDiffFile).patch).toBe(patch);
+
+    const cleanEditableGit = sampleFile("/w/note.ts", {
+      savedText: saved,
+      text: saved,
+      dirty: false,
+      gitStatus: "M",
+      diffPatch: patch,
+    });
+    expect(resolveDiffInputs(cleanEditableGit)).toEqual({
+      patch: undefined,
+      oldValue: "const x = 1;\nconst old = 2;\n",
+      newValue: saved,
+      status: "Git diff vs HEAD",
+    });
+
+    const cleanReadOnlyGit = sampleFile("/w/note.ts", {
+      savedText: saved,
+      text: saved,
+      dirty: false,
+      gitStatus: "M",
+      diffPatch: patch,
+      readOnly: "Locked",
+    });
+    expect(resolveDiffInputs(cleanReadOnlyGit)).toEqual({
+      patch,
+      oldValue: undefined,
+      newValue: undefined,
+      status: "Git diff vs HEAD",
+    });
   });
 
   test("resolveImageBackdrop names the target backdrop polarity on both light and dark themes", () => {
@@ -138,12 +168,24 @@ describe("PreviewPane, mode pills & Quick Open pure contracts", () => {
     expect(coldItems[0].label).toBe("Open Folder…");
   });
 
+  test("code fonts always end in a monospace chain, so a missing family never falls back to the proportional UI font", () => {
+    const { codeFontStack } = PreviewPaneMod as unknown as { codeFontStack: (family?: string) => string };
+    // "Cascadia Code" picked in Preferences but not installed: SF Mono / Menlo / monospace take over.
+    expect(codeFontStack("Cascadia Code")).toBe("'Cascadia Code', 'SF Mono', Menlo, monospace");
+    expect(codeFontStack("JetBrainsMono Nerd Font Mono")).toBe("'JetBrainsMono Nerd Font Mono', 'SF Mono', Menlo, monospace");
+    expect(codeFontStack(undefined)).toBe("'SF Mono', Menlo, monospace");
+    expect(codeFontStack("")).toBe("'SF Mono', Menlo, monospace");
+    // A family already in the chain is not repeated.
+    expect(codeFontStack("Menlo")).toBe("Menlo, 'SF Mono', monospace");
+  });
+
   test("resolveEditorLayout wraps prose/markdown cleanly with airy 1.68x leading and keeps code unwrapped at 1.54x with 8-row scroll cushion", () => {
     const resolveEditorLayout = (
       PreviewPaneMod as unknown as {
         resolveEditorLayout?: (
           classification: { kind: string; language: string },
           fontSize: number,
+          softWrapOverride?: boolean | null,
         ) => {
           softWrap: boolean;
           lineHeight: number;
@@ -163,6 +205,19 @@ describe("PreviewPane, mode pills & Quick Open pure contracts", () => {
       classes: { line: "whitespace-nowrap" },
     });
     expect(resolveEditorLayout!(classifyFile("main.rs"), 14)).toEqual({
+      softWrap: false,
+      lineHeight: 22,
+      scrollBeyondLastLine: 8,
+      classes: { line: "whitespace-nowrap" },
+    });
+    // Per-tab softWrapOverride switches code -> softWrap (1.68x) and markdown -> unwrapped (1.54x).
+    expect(resolveEditorLayout!(classifyFile("main.ts"), 14, true)).toEqual({
+      softWrap: true,
+      lineHeight: 24,
+      scrollBeyondLastLine: 8,
+      classes: undefined,
+    });
+    expect(resolveEditorLayout!(classifyFile("README.md"), 14, false)).toEqual({
       softWrap: false,
       lineHeight: 22,
       scrollBeyondLastLine: 8,
@@ -218,6 +273,18 @@ describe("PreviewPane, mode pills & Quick Open pure contracts", () => {
     await app.keyboard.press("mod+f");
     await app.waitFor("id:editor-find-input");
     expect(app.shows("id:editor-find-input")).toBe(true);
+    await app.keyboard.press("escape");
+
+    // Switching themes synchronously recolors from cached native TextMate quads & backdrop dismisses Preferences.
+    await app.keyboard.press("mod+,");
+    await app.waitFor("id:font-settings-dialog");
+    await app.press("id:theme-preset-industrial-paper");
+    await app.waitUntil(
+      () => app.spanStyle("id:preview-editor >> text:export").color === "#bf3219ff",
+      { timeout: 1500 },
+    );
+    await app.press("id:font-settings-dialog-backdrop");
+    await app.waitUntil(() => !app.shows("id:font-settings-dialog"), { timeout: 3000 });
   });
 
   test("Editor uses native syntect without Allsum #c4a7ff/#6fd3d8 leakage across Python f-strings, docstrings, decorators, and Bash", async () => {

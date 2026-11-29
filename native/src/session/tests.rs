@@ -267,3 +267,35 @@ fn disabling_output_notifications_skips_output_wakeups_while_keeping_title_exit_
     let ev = rx2.recv_timeout(Duration::from_secs(5)).expect("output event");
     assert_eq!(ev.kind, "output");
 }
+
+#[test]
+fn prepare_start_buffers_early_input_and_stop_cancels_inflight_spawn() {
+    let session = TerminalSession::new(24, 80);
+    let (rows, cols, generation, rx) = session.shared.prepare_start();
+    assert!(session.running());
+    // Keys sent while `forkpty` is still in flight on a worker thread are queued in order.
+    type_line(&session, "echo BUFFERED_BEFORE_SPAWN");
+    let spec = pty::ShellSpec {
+        shell: "/bin/sh",
+        cwd: "/tmp",
+        term_program: "Aed",
+        resources_dir: "",
+        rows: 0,
+        cols: 0,
+    };
+    session
+        .shared
+        .spawn_prepared(&spec, rows, cols, generation, rx)
+        .expect("finish spawn");
+    wait_line(&session, |l| l == "BUFFERED_BEFORE_SPAWN");
+
+    // If `stop()` runs while a background spawn is in flight, `spawn_prepared` reaps cleanly.
+    let (rows2, cols2, gen2, rx2) = session.shared.prepare_start();
+    session.stop();
+    assert!(!session.running());
+    session
+        .shared
+        .spawn_prepared(&spec, rows2, cols2, gen2, rx2)
+        .expect("cancelled spawn reaps cleanly");
+    assert!(!session.running());
+}

@@ -2,7 +2,7 @@
  * The save of one open copy: the rules, with the store and the write passed
  * in (App passes `loadedFiles` and `saveFileText`). DESIGN.md「状态机清单」#4.
  */
-import { canSaveFile, type LoadedFile } from "./workspace";
+import { canSaveFile, DiskConflictError, type LoadedFile } from "./workspace";
 
 /** Where App keeps its open copies, by path (`loadedFiles`). */
 export interface FileStore {
@@ -13,8 +13,8 @@ export interface FileStore {
 /** Writes `text` for `file` and returns the saved copy; throws when the write fails. */
 export type SaveWriter = (file: LoadedFile, text: string) => Promise<LoadedFile>;
 
-/** `skipped`: nothing to write (clean, closed, or a copy that may never be saved). */
-export type SaveOutcome = "saved" | "skipped" | "failed";
+/** `skipped`: nothing to write (clean, closed, or a copy that may never be saved); `cancelled`: save dialog dismissed. */
+export type SaveOutcome = "saved" | "skipped" | "failed" | "cancelled";
 
 /** The message a failed save or open shows: what failed, on which file. */
 export function describeFailure(action: "save" | "open", file: string, error: unknown): string {
@@ -36,10 +36,20 @@ export function settleSavedCopy(latest: LoadedFile, saved: LoadedFile): LoadedFi
   };
 }
 
+function recordSaveFailure(store: FileStore, filePath: string, error: unknown): void {
+  const latest = store.get(filePath);
+  if (!latest) return;
+  if (error instanceof DiskConflictError) {
+    store.set(filePath, { ...latest, diskChanged: true, saveError: null });
+    return;
+  }
+  store.set(filePath, { ...latest, saveError: describeFailure("save", filePath, error) });
+}
+
 /**
  * Save the copy at `filePath` when it has unsaved edits and may be saved. A
- * failure is kept on the copy (`saveError`), which stays dirty; a copy closed
- * while its write was in flight is not put back. Never throws.
+ * failure is kept on the copy (`saveError`, or `diskChanged` on conflict), which
+ * stays dirty; a copy closed while its write was in flight is not put back. Never throws.
  */
 export async function saveInStore(
   store: FileStore,
@@ -52,8 +62,7 @@ export async function saveInStore(
   try {
     saved = await write(file, file.text);
   } catch (error) {
-    const latest = store.get(filePath);
-    if (latest) store.set(filePath, { ...latest, saveError: describeFailure("save", filePath, error) });
+    recordSaveFailure(store, filePath, error);
     return "failed";
   }
   const latest = store.get(filePath);

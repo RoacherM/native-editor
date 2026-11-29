@@ -1,10 +1,12 @@
 import * as path from "path";
 import { batch, computed, signal, type Accessor, type Signal } from "nsh";
-import type {
-  FileClassification,
-  ImageDimensions,
-  PreviewMode,
-  TableData,
+import {
+  classifyFile,
+  parseTableData,
+  type FileClassification,
+  type ImageDimensions,
+  type PreviewMode,
+  type TableData,
 } from "./classify";
 import type { FileStore } from "./saving";
 import { nextActiveAfterClose } from "./session";
@@ -49,6 +51,8 @@ export interface TabDocument {
   savedText: Signal<string>;
   dirty: Computed<boolean>;
   mode: Signal<PreviewMode>;
+  editorMounted: Signal<boolean>;
+  softWrapOverride: Signal<boolean | null>;
   diskStamp: Signal<string | null>;
   diskStatus: Signal<DiskStatus>;
   saveError: Signal<string | null>;
@@ -58,6 +62,7 @@ export interface TabDocument {
 
 export interface TabView {
   cursor: Signal<{ line: number; col: number }>;
+  caretCount: Signal<number>;
   zoom: Signal<number>;
   contrastBg: Signal<boolean>;
   scrollY: Signal<number>;
@@ -89,10 +94,12 @@ export interface TabStore {
   readonly hasDirtyTabs: Computed<boolean>;
   readonly fileStore: FileStore;
   getTab(filePath: string): TabEntry | undefined;
+  getTabById(id: string): TabEntry | undefined;
   openTab(loaded: LoadedFile, opts?: OpenTabOptions): TabEntry;
   activateTab(filePath: string): TabEntry | undefined;
   updateTabBufferText(filePath: string, nextText: string): void;
   setTabMode(filePath: string, mode: PreviewMode, diffPatch?: string): void;
+  toggleTabSoftWrap(filePath: string, defaultWrap: boolean): boolean | null;
   reloadTab(filePath: string, fresh: LoadedFile): boolean;
   keepTabEdits(filePath: string, diskStamp: string | null): void;
   applySavedTab(filePath: string, saved: LoadedFile): boolean;
@@ -105,6 +112,7 @@ export interface TabStore {
   syncGitStatus(root: string, gitStatusMap: Record<string, GitStatusCode>): void;
   migrateRenamedTabs(renames: readonly Rename[], root: string): void;
   closeTab(filePath: string): string | null;
+  closeTabById(id: string): string | null;
   resetTabs(): void;
 }
 
@@ -142,6 +150,10 @@ function initialDiskStatus(loaded: LoadedFile): DiskStatus {
   return loaded.diskChanged ? "conflict" : "synced";
 }
 
+function shouldMountEditorInitially(loaded: LoadedFile): boolean {
+  return loaded.classification.kind === "code" || loaded.mode === "source";
+}
+
 function createTabEntry(id: string, loaded: LoadedFile): TabEntry {
   const file = signal<TabFileMeta>(metaFromLoaded(loaded));
   const text = signal<string>(loaded.text);
@@ -156,6 +168,8 @@ function createTabEntry(id: string, loaded: LoadedFile): TabEntry {
       savedText,
       dirty,
       mode: signal<PreviewMode>(loaded.mode),
+      editorMounted: signal<boolean>(shouldMountEditorInitially(loaded)),
+      softWrapOverride: signal<boolean | null>(null),
       diskStamp: signal<string | null>(loaded.diskStamp),
       diskStatus: signal<DiskStatus>(initialDiskStatus(loaded)),
       saveError: signal<string | null>(loaded.saveError),
@@ -164,6 +178,7 @@ function createTabEntry(id: string, loaded: LoadedFile): TabEntry {
     },
     view: {
       cursor: signal({ line: 1, col: 1 }),
+      caretCount: signal(1),
       zoom: signal(100),
       contrastBg: signal(false),
       scrollY: signal(0),
@@ -215,6 +230,7 @@ export function applyTabLocation(tab: TabEntry, loc: TabLocation | null | undefi
   if (tab.doc.mode() !== "source") {
     tab.doc.mode.set("source");
   }
+  tab.doc.editorMounted.set(true);
   tab.view.pendingReveal.set({ line: loc.line, column: loc.column ?? 0 });
 }
 
@@ -238,6 +254,7 @@ function reuseExistingTab(st: InternalStore, existing: TabEntry, loaded: LoadedF
     }
     if (allowsMode(cur.classification, loaded.mode) && existing.doc.mode() !== loaded.mode) {
       existing.doc.mode.set(loaded.mode);
+      if (loaded.mode === "source") existing.doc.editorMounted.set(true);
     }
   });
 }
@@ -265,6 +282,7 @@ function commitLoadedMetadata(
   tab.doc.file.set(metaFromLoaded(loaded));
   tab.doc.savedText.set(loaded.savedText);
   if (allowsMode(loaded.classification, loaded.mode)) tab.doc.mode.set(loaded.mode);
+  if (shouldMountEditorInitially(loaded)) tab.doc.editorMounted.set(true);
   tab.doc.diskStamp.set(loaded.diskStamp);
   tab.doc.diskStatus.set("synced");
   tab.doc.saveError.set(null);
@@ -281,6 +299,7 @@ function reloadTabInStore(st: InternalStore, filePath: string, fresh: LoadedFile
     commitLoadedMetadata(tab, fresh, st.revoke);
     tab.doc.text.set(fresh.text);
     tab.doc.reloadSeq.update((n) => n + 1);
+    tab.view.caretCount.set(1);
   });
   return true;
 }
@@ -348,24 +367,50 @@ async function reconcileTabDiskInStore(
 
 function relocateSingleTab(tab: TabEntry, nextPath: string, root: string): void {
   const oldPath = tab.doc.file().path;
+  const nextClass = classifyFile(nextPath);
+  const nextTable = nextClass.kind === "table" ? parseTableData(tab.doc.text(), nextPath) : null;
   tab.doc.file.update((f) => ({
     ...f,
     path: nextPath,
     name: path.basename(nextPath),
     relPath: relativePath(root, nextPath),
+    classification: nextClass,
+    tableData: nextTable,
   }));
+  if (!allowsMode(nextClass, tab.doc.mode())) {
+    tab.doc.mode.set(nextClass.defaultMode);
+  }
+  if (tab.doc.mode() === "source" || nextClass.kind === "code") {
+    tab.doc.editorMounted.set(true);
+  }
   if (tab.doc.blobUrl() === oldPath) tab.doc.blobUrl.set(nextPath);
   if (tab.doc.diskStatus() === "missing") tab.doc.diskStatus.set("synced");
 }
 
+function validateMigrationTargets(tabs: readonly TabEntry[], renames: readonly Rename[]): string[] {
+  const seen = new Set<string>();
+  const targets: string[] = [];
+  for (const tab of tabs) {
+    const nextPath = migratePath(tab.doc.file().path, renames);
+    if (seen.has(nextPath)) {
+      throw new Error(`Cannot migrate tab onto already-open path: ${nextPath}`);
+    }
+    seen.add(nextPath);
+    targets.push(nextPath);
+  }
+  return targets;
+}
+
 function migrateRenamedInStore(st: InternalStore, renames: readonly Rename[], root: string): void {
   if (renames.length === 0) return;
+  const currentTabs = st.tabs();
+  const targets = validateMigrationTargets(currentTabs, renames);
   batch(() => {
     const nextMap = new Map<string, TabEntry>();
-    for (const tab of st.tabs()) {
-      const curPath = tab.doc.file().path;
-      const nextPath = migratePath(curPath, renames);
-      if (nextPath !== curPath) relocateSingleTab(tab, nextPath, root);
+    for (let i = 0; i < currentTabs.length; i += 1) {
+      const tab = currentTabs[i];
+      const nextPath = targets[i];
+      if (nextPath !== tab.doc.file().path) relocateSingleTab(tab, nextPath, root);
       nextMap.set(nextPath, tab);
     }
     st.byPath = nextMap;
@@ -389,6 +434,11 @@ function closeTabInStore(st: InternalStore, filePath: string): string | null {
     st.activePath.set(nextActive);
   });
   return nextActive;
+}
+
+function closeTabByIdInStore(st: InternalStore, id: string): string | null {
+  const tab = st.tabs().find((t) => t.id === id);
+  return tab ? closeTabInStore(st, tab.doc.file().path) : st.activePath();
 }
 
 function syncGitInStore(
@@ -424,6 +474,13 @@ function buildFileStoreBridge(st: InternalStore): FileStore {
         tab.doc.saveError.set(nextFile.saveError);
         return;
       }
+      if (nextFile.diskChanged) {
+        batch(() => {
+          tab.doc.diskStatus.set("conflict");
+          tab.doc.saveError.set(null);
+        });
+        return;
+      }
       applySavedTabInStore(st, filePath, nextFile);
     },
   };
@@ -452,7 +509,20 @@ function setTabModeInStore(
       tab.doc.file.update((f) => ({ ...f, diffPatch }));
     }
     tab.doc.mode.set(mode);
+    if (mode === "source") tab.doc.editorMounted.set(true);
   });
+}
+
+function toggleTabSoftWrapInStore(
+  st: InternalStore,
+  filePath: string,
+  defaultWrap: boolean,
+): boolean | null {
+  const tab = st.byPath.get(filePath);
+  if (!tab) return null;
+  const next = !(tab.doc.softWrapOverride() ?? defaultWrap);
+  tab.doc.softWrapOverride.set(next);
+  return next;
 }
 
 function keepTabEditsInStore(st: InternalStore, filePath: string, diskStamp: string | null): void {
@@ -507,10 +577,13 @@ export function createTabStore(options?: TabStoreOptions): TabStore {
     hasDirtyTabs: computed(() => dirtyPaths().length > 0),
     fileStore: buildFileStoreBridge(st),
     getTab: (filePath) => st.byPath.get(filePath),
+    getTabById: (id) => st.tabs().find((t) => t.id === id),
     openTab: (loaded, opts) => openTabInStore(st, loaded, opts),
     activateTab: (filePath) => activateTabInStore(st, filePath),
     updateTabBufferText: (filePath, nextText) => updateBufferInStore(st, filePath, nextText),
     setTabMode: (filePath, mode, diffPatch) => setTabModeInStore(st, filePath, mode, diffPatch),
+    toggleTabSoftWrap: (filePath, defaultWrap) =>
+      toggleTabSoftWrapInStore(st, filePath, defaultWrap),
     reloadTab: (filePath, fresh) => reloadTabInStore(st, filePath, fresh),
     keepTabEdits: (filePath, diskStamp) => keepTabEditsInStore(st, filePath, diskStamp),
     applySavedTab: (filePath, saved) => applySavedTabInStore(st, filePath, saved),
@@ -522,6 +595,7 @@ export function createTabStore(options?: TabStoreOptions): TabStore {
     syncGitStatus: (root, gitStatusMap) => syncGitInStore(st, root, gitStatusMap),
     migrateRenamedTabs: (renames, root) => migrateRenamedInStore(st, renames, root),
     closeTab: (filePath) => closeTabInStore(st, filePath),
+    closeTabById: (id) => closeTabByIdInStore(st, id),
     resetTabs: () => resetTabsInStore(st),
   };
 }

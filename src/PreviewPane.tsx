@@ -24,28 +24,41 @@ import {
   type DataTableSort,
   type DataTableStyles,
   type DiffLayout,
+  type DiffStats,
+  type DiffViewRef,
   type EditorCommand,
   type EditorDecoration,
   type EditorRef,
+  type EditorSearch,
   type EditorSearchResult,
+  type EditorSelection,
 } from "nsh/base";
+import { isAvailable as desktopAvailable, Menu as DesktopMenu } from "nsh/desktop";
 import type { PreviewMode } from "./classify";
+import {
+  computeGutterDiffDecorations,
+  computeLineSelectionRange,
+  resolveEditorContextMenuItems,
+} from "./editorExtras";
+import { isUntitledPath } from "./fileOps";
 import { Icon } from "./icons";
 import { MarkdownPreview } from "./MarkdownPreview";
-import type { TabEntry } from "./tabs";
+import { toLoadedFileSnapshot, type TabEntry } from "./tabs";
 import {
   buildEditorThemeStyles,
-  computeSyntaxDecorations,
+  computeInitialSyntaxDecorations,
+  decodeCachedNativeSyntax,
   EDITOR_THEMES,
   highlightSyntaxAsync,
   type EditorTheme,
 } from "./themes";
-import { createZoom, IconButton, SurfaceButton, ViewportPill } from "./ui";
+import { createZoom, IconButton, SurfaceButton, ToggleButton, ViewportPill } from "./ui";
 import { type FileLocation, type LoadedFile } from "./workspace";
 
 export interface PreviewPaneProps {
   file: Accessor<LoadedFile | undefined>;
   tab?: Accessor<TabEntry | undefined>;
+  tabs?: Accessor<TabEntry[]>;
   workspaceRoot: Accessor<string>;
   fontFamily?: Accessor<string>;
   fontSize?: Accessor<number>;
@@ -53,15 +66,21 @@ export interface PreviewPaneProps {
   onTextChange: (filePath: string, newText: string) => void;
   onSave: (filePath: string) => void;
   onModeChange?: (filePath: string, mode: PreviewMode) => void;
+  onToggleSoftWrap?: (filePath: string) => void;
   /** Receives an already-resolved absolute path (and optional 1-based location). */
   onOpenRelativeLink: (
     resolvedPath: string,
     loc?: { line?: number; column?: number },
   ) => void;
   onCursorChange?: (line: number, column: number) => void;
+  onSelectionMetaChange?: (line: number, column: number, caretCount: number) => void;
+  onCopyPath?: (filePath: string) => void;
+  onRevealInFinder?: (filePath: string) => void;
   /** A place to move the caret to once this file is in the editor. */
   reveal?: Accessor<FileLocation | null>;
   onRevealed?: () => void;
+  /** Rises each time the keyboard should come back to the editor (the terminal hid). */
+  focusRequest?: Accessor<number>;
 }
 
 const CELL_COLLATOR =
@@ -104,17 +123,45 @@ export function formatSearchCount(
   result: EditorSearchResult | null,
   hasQuery: boolean,
 ): string {
+  if (hasQuery && result?.error) return "Invalid regex";
   if (!hasQuery || !result || result.count <= 0) return "0/0";
   return `${(result.current ?? 0) + 1}/${result.count}`;
 }
 
-/** The editor's find bar while it shows; Escape closes it. */
+function FindOptionButton(props: {
+  label: string;
+  accessibilityLabel: string;
+  testID: string;
+  active: Signal<boolean>;
+}): JSX.Element {
+  return (
+    <ToggleButton
+      mono
+      pressed={props.active()}
+      label={props.label}
+      testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel}
+      tooltip={props.accessibilityLabel}
+      onChange={(next) => props.active.set(next)}
+    />
+  );
+}
+
+/** The editor's find & replace bar while shown; Escape closes it. */
 function FindBar(props: {
   findOpen: Signal<boolean>;
   findQuery: Signal<string>;
+  replaceOpen: Signal<boolean>;
+  replaceQuery: Signal<string>;
+  caseSensitive: Signal<boolean>;
+  wholeWord: Signal<boolean>;
+  regex: Signal<boolean>;
+  canReplace: Accessor<boolean>;
   searchResult: Accessor<EditorSearchResult | null>;
   theme: Accessor<EditorTheme>;
   onRunEditorCmd: (cmd: EditorCommand) => void;
+  onReplace: (text: string) => void;
+  onReplaceAll: (text: string) => void;
 }): JSX.Element {
   cleanup(keymap.bind("escape", () => props.findOpen.set(false), { when: "always" }));
   const matchLabel = computed(() =>
@@ -123,6 +170,14 @@ function FindBar(props: {
   const hasMatches = computed(
     () => props.findQuery().length > 0 && (props.searchResult()?.count ?? 0) > 0,
   );
+  const fieldStyle = computed(() => ({
+    height: 24,
+    backgroundColor: props.theme().ui.background,
+    color: props.theme().ui.foreground,
+    borderWidth: 1,
+    borderColor: props.theme().ui.border,
+  }));
+
   return (
     <View
       style={{
@@ -130,55 +185,110 @@ function FindBar(props: {
         borderBottomWidth: 1,
         borderBottomColor: props.theme().ui.border,
       }}
-      class="h-8 flex-row items-center px-3 gap-1.5 shrink-0 select-none border-b border-border"
+      class="px-3 py-1 gap-1 shrink-0 select-none border-b border-border"
     >
-      <Input
-        testID="editor-find-input"
-        autoFocus
-        value={props.findQuery()}
-        onChange={({ value }) => props.findQuery.set(value)}
-        onSubmit={() => props.onRunEditorCmd("findNext")}
-        placeholder="Find"
-        style={{
-          height: 24,
-          backgroundColor: props.theme().ui.background,
-          color: props.theme().ui.foreground,
-          borderWidth: 1,
-          borderColor: props.theme().ui.border,
-        }}
-        class="flex-1 h-6 px-2 text-xs text-foreground placeholder:text-muted-foreground rounded border border-border"
-      />
-      <Text
-        testID="find-match-count"
-        style={{ color: props.theme().ui.mutedForeground }}
-        class="text-[11px] font-mono tabular-nums px-1 shrink-0"
-      >
-        {matchLabel()}
-      </Text>
-      <IconButton
-        icon="chevron-down"
-        iconSize={12}
-        accessibilityLabel="Previous match"
-        testID="find-prev-btn"
-        disabled={!hasMatches()}
-        onPress={() => props.onRunEditorCmd("findPrevious")}
-        class="rotate-180"
-      />
-      <IconButton
-        icon="chevron-down"
-        iconSize={12}
-        accessibilityLabel="Next match"
-        testID="find-next-btn"
-        disabled={!hasMatches()}
-        onPress={() => props.onRunEditorCmd("findNext")}
-      />
-      <IconButton
-        icon="close"
-        iconSize={12}
-        accessibilityLabel="Close find"
-        testID="find-close-btn"
-        onPress={() => props.findOpen.set(false)}
-      />
+      <View class="h-6 flex-row items-center gap-1.5">
+        <If when={props.canReplace()}>
+          <IconButton
+            icon="chevron-right"
+            iconSize={12}
+            accessibilityLabel="Toggle replace"
+            tooltip="Toggle replace"
+            testID="find-toggle-replace-btn"
+            selected={props.replaceOpen()}
+            onPress={() => props.replaceOpen.update((v) => !v)}
+            class={props.replaceOpen() ? "rotate-90" : ""}
+          />
+        </If>
+        <Input
+          testID="editor-find-input"
+          accessibilityLabel="Find"
+          autoFocus
+          value={props.findQuery()}
+          onChange={({ value }) => props.findQuery.set(value)}
+          onSubmit={() => props.onRunEditorCmd("findNext")}
+          placeholder="Find"
+          style={fieldStyle()}
+          class="flex-1 h-6 px-2 text-xs text-foreground placeholder:text-muted-foreground rounded border border-border"
+        />
+        <Text
+          testID="find-match-count"
+          style={{ color: props.theme().ui.mutedForeground }}
+          class="text-[11px] font-mono tabular-nums px-1 shrink-0"
+        >
+          {matchLabel()}
+        </Text>
+        <FindOptionButton
+          label="Aa"
+          accessibilityLabel="Match case"
+          testID="find-case-btn"
+          active={props.caseSensitive}
+        />
+        <FindOptionButton
+          label="W"
+          accessibilityLabel="Whole word"
+          testID="find-whole-word-btn"
+          active={props.wholeWord}
+        />
+        <FindOptionButton
+          label=".*"
+          accessibilityLabel="Regular expression"
+          testID="find-regex-btn"
+          active={props.regex}
+        />
+        <IconButton
+          icon="chevron-down"
+          iconSize={12}
+          accessibilityLabel="Previous match"
+          testID="find-prev-btn"
+          disabled={!hasMatches()}
+          onPress={() => props.onRunEditorCmd("findPrevious")}
+          class="rotate-180"
+        />
+        <IconButton
+          icon="chevron-down"
+          iconSize={12}
+          accessibilityLabel="Next match"
+          testID="find-next-btn"
+          disabled={!hasMatches()}
+          onPress={() => props.onRunEditorCmd("findNext")}
+        />
+        <IconButton
+          icon="close"
+          iconSize={12}
+          accessibilityLabel="Close find"
+          testID="find-close-btn"
+          onPress={() => props.findOpen.set(false)}
+        />
+      </View>
+      <If when={props.canReplace() && props.replaceOpen()}>
+        <View class="h-6 flex-row items-center gap-1.5 pl-7">
+          <Input
+            testID="editor-replace-input"
+            accessibilityLabel="Replace"
+            value={props.replaceQuery()}
+            onChange={({ value }) => props.replaceQuery.set(value)}
+            onSubmit={() => props.onReplace(props.replaceQuery())}
+            placeholder="Replace"
+            style={fieldStyle()}
+            class="flex-1 h-6 px-2 text-xs text-foreground placeholder:text-muted-foreground rounded border border-border"
+          />
+          <SurfaceButton
+            size="sm"
+            testID="find-replace-btn"
+            label="Replace"
+            disabled={!hasMatches()}
+            onPress={() => props.onReplace(props.replaceQuery())}
+          />
+          <SurfaceButton
+            size="sm"
+            testID="find-replace-all-btn"
+            label="All"
+            disabled={!hasMatches()}
+            onPress={() => props.onReplaceAll(props.replaceQuery())}
+          />
+        </View>
+      </If>
     </View>
   );
 }
@@ -262,6 +372,14 @@ export function resolveDiffInputs(file: LoadedFile): DiffInputs {
   }
   if (file.dirty) return resolveDirtyDiffInputs(file);
   if (file.diffPatch) {
+    if (file.readOnly === null) {
+      return {
+        patch: undefined,
+        oldValue: reconstructBaseFromPatch(file.savedText, file.diffPatch),
+        newValue: file.text,
+        status: "Git diff vs HEAD",
+      };
+    }
     return { patch: file.diffPatch, oldValue: undefined, newValue: undefined, status: "Git diff vs HEAD" };
   }
   if (file.gitStatus === "U") {
@@ -273,20 +391,96 @@ export function resolveDiffInputs(file: LoadedFile): DiffInputs {
   return { patch: undefined, oldValue: file.savedText, newValue: file.text, status: "Working tree clean" };
 }
 
+function buildDiffViewStyles(theme: EditorTheme) {
+  return {
+    gutter: { backgroundColor: theme.ui.background },
+    lineNumber: {
+      color: `${theme.ui.mutedForeground.slice(0, 7)}99`,
+      fontVariant: ["tabular-nums"] as Array<"tabular-nums">,
+    },
+    content: {
+      backgroundColor: theme.ui.background,
+      color: theme.ui.foreground,
+    },
+  };
+}
+
+function DiffViewportControls(props: {
+  pillMeta: Accessor<string>;
+  diffLayout: Signal<DiffLayout>;
+  stats: Accessor<DiffStats>;
+  expandedAll: Signal<boolean>;
+  getDiffRef: () => DiffViewRef | undefined;
+}): JSX.Element {
+  const toggleLabel = computed(() =>
+    props.diffLayout() === "split" ? "Unified View" : "Split View",
+  );
+  return (
+    <ViewportPill meta={props.pillMeta()}>
+      <IconButton
+        icon="chevron-down"
+        iconSize={12}
+        testID="diff-prev-hunk"
+        accessibilityLabel="Previous change"
+        tooltip="Previous change"
+        disabled={props.stats().hunks === 0}
+        onPress={() => void props.getDiffRef()?.previousHunk()}
+        class="rotate-180"
+      />
+      <IconButton
+        icon="chevron-down"
+        iconSize={12}
+        testID="diff-next-hunk"
+        accessibilityLabel="Next change"
+        tooltip="Next change"
+        disabled={props.stats().hunks === 0}
+        onPress={() => void props.getDiffRef()?.nextHunk()}
+      />
+      <SurfaceButton
+        size="sm"
+        testID="diff-expand-toggle"
+        label={props.expandedAll() ? "Collapse" : "Expand"}
+        onPress={() => {
+          const next = !props.expandedAll();
+          props.expandedAll.set(next);
+          const ref = props.getDiffRef();
+          if (ref) void (next ? ref.expandAll() : ref.collapseAll());
+        }}
+      />
+      <SurfaceButton
+        size="sm"
+        testID="diff-layout-toggle"
+        label={toggleLabel()}
+        onPress={() => props.diffLayout.update((l) => (l === "split" ? "unified" : "split"))}
+      />
+    </ViewportPill>
+  );
+}
+
 function DiffBody(props: {
   file: Accessor<LoadedFile>;
   diffLayout: Signal<DiffLayout>;
   fontStyle: Accessor<{ fontFamily?: string; fontSize: number }>;
   theme: Accessor<EditorTheme>;
+  onRevertChange: (filePath: string, nextText: string) => void;
 }): JSX.Element {
+  let diffRef: DiffViewRef | undefined;
+  const stats = signal<DiffStats>({ added: 0, deleted: 0, hunks: 0 });
+  const expandedAll = signal(false);
   const inputs = computed(() => resolveDiffInputs(props.file()));
-  const toggleLabel = computed(() =>
-    props.diffLayout() === "split" ? "Unified View" : "Split View",
+  const canRevertHunk = computed(
+    () => inputs().patch === undefined && props.file().readOnly === null,
   );
+  const pillMeta = computed(() => {
+    const s = stats();
+    const base = inputs().status;
+    return s.hunks > 0 ? `${base} · +${s.added} −${s.deleted}` : base;
+  });
 
   return (
     <View class="flex-1 relative" style={{ backgroundColor: props.theme().ui.background }}>
       <DiffView
+        ref={(r) => (diffRef = r)}
         testID="preview-diff"
         patch={inputs().patch}
         oldValue={inputs().oldValue}
@@ -297,29 +491,32 @@ function DiffBody(props: {
         fontFamily={props.fontStyle().fontFamily}
         fontSize={props.fontStyle().fontSize}
         lineHeight={Math.round(props.fontStyle().fontSize * 1.54)}
-        styles={{
-          gutter: { backgroundColor: props.theme().ui.background },
-          lineNumber: {
-            color: `${props.theme().ui.mutedForeground.slice(0, 7)}99`,
-            fontVariant: ["tabular-nums"],
-          },
-          content: {
-            backgroundColor: props.theme().ui.background,
-            color: props.theme().ui.foreground,
-          },
-        }}
+        onStatsChange={({ stats: next }) => stats.set(next)}
+        renderHunkActions={
+          canRevertHunk()
+            ? (hunk) => (
+                <SurfaceButton
+                  size="sm"
+                  testID={`diff-revert-hunk-${hunk.index}`}
+                  label="Revert"
+                  onPress={() => diffRef?.revertHunk(hunk.index)}
+                />
+              )
+            : undefined
+        }
+        onChange={({ change }) => props.onRevertChange(props.file().path, change.newValue)}
+        styles={buildDiffViewStyles(props.theme())}
         classes={{ line: "whitespace-nowrap" }}
         style={{ backgroundColor: props.theme().ui.background }}
         class="flex-1"
       />
-      <ViewportPill meta={inputs().status}>
-        <SurfaceButton
-          size="sm"
-          testID="diff-layout-toggle"
-          label={toggleLabel()}
-          onPress={() => props.diffLayout.update((l) => (l === "split" ? "unified" : "split"))}
-        />
-      </ViewportPill>
+      <DiffViewportControls
+        pillMeta={pillMeta}
+        diffLayout={props.diffLayout}
+        stats={stats}
+        expandedAll={expandedAll}
+        getDiffRef={() => diffRef}
+      />
     </View>
   );
 }
@@ -382,7 +579,12 @@ function bindEditorDecorationEffect(
       lastTheme = curTheme.id;
       lastText = text;
       reqSeq += 1;
-      applyDecos(computeSyntaxDecorations(text, lang, curTheme, cacheKey));
+      const cached = decodeCachedNativeSyntax(text, lang, curTheme, cacheKey);
+      if (cached !== null) {
+        applyDecos(cached);
+        return;
+      }
+      applyDecos(computeInitialSyntaxDecorations(text, lang, curTheme, cacheKey));
       upgradeAsync(text, lang, curTheme, cacheKey);
       return;
     }
@@ -435,20 +637,37 @@ function revealInEditor(
   return true;
 }
 
-function bindEditorFocusEffects(
+function bindFocusRequestEffect(
+  active: Accessor<boolean>,
+  getRef: () => EditorRef | null,
+  focusRequest?: Accessor<number>,
+): void {
+  if (!focusRequest) return;
+  let seen = untracked(focusRequest);
+  effect(() => {
+    const n = focusRequest();
+    if (n !== seen && untracked(active)) getRef()?.focus();
+    seen = n;
+  });
+}
+
+function bindActiveEditorFocus(
+  active: Accessor<boolean>,
   file: Accessor<LoadedFile>,
   findShown: Accessor<boolean>,
   getRef: () => EditorRef | null,
+  focusRequest?: Accessor<number>,
 ): void {
-  const focusKey = computed(() => `${file().path}\0${file().mode}`);
+  bindFocusRequestEffect(active, getRef, focusRequest);
+  const focusKey = computed(() => (active() ? `${file().path}\0${file().mode}` : ""));
   effect(() => {
-    void focusKey();
+    if (!focusKey()) return;
     getRef()?.focus();
   });
   let wasFindShown = untracked(findShown);
   effect(() => {
     const shown = findShown();
-    if (wasFindShown && !shown) getRef()?.focus();
+    if (wasFindShown && !shown && untracked(active)) getRef()?.focus();
     wasFindShown = shown;
   });
 }
@@ -467,85 +686,247 @@ export interface EditorLayoutConfig {
 export function resolveEditorLayout(
   classification: { kind: string; language: string },
   fontSize: number,
+  softWrapOverride?: boolean | null,
 ): EditorLayoutConfig {
-  const wrapProse =
+  const defaultWrap =
     classification.kind === "markdown" || classification.language === "plaintext";
+  const softWrap = softWrapOverride ?? defaultWrap;
   return {
-    softWrap: wrapProse,
-    lineHeight: Math.round(fontSize * (wrapProse ? 1.68 : 1.54)),
+    softWrap,
+    lineHeight: Math.round(fontSize * (softWrap ? 1.68 : 1.54)),
     scrollBeyondLastLine: 8,
-    classes: wrapProse ? undefined : { line: "whitespace-nowrap" },
+    classes: softWrap ? undefined : { line: "whitespace-nowrap" },
   };
 }
 
-function EditorBody(props: {
+interface EditorBodyProps {
   file: Accessor<LoadedFile>;
-  search: Accessor<{ query: string; caseSensitive: boolean } | undefined>;
+  active: Accessor<boolean>;
+  softWrapOverride?: Accessor<boolean | null>;
+  search: Accessor<EditorSearch | undefined>;
   findShown: Accessor<boolean>;
   fontStyle: Accessor<{ fontFamily?: string; fontSize: number }>;
   theme: Accessor<EditorTheme>;
   onTextChange: (val: string) => void;
   onCursorChange?: (line: number, col: number) => void;
+  onSelectionMetaChange?: (line: number, col: number, caretCount: number) => void;
+  onHasSelectionChange?: (hasSelection: boolean) => void;
+  onToggleSoftWrap?: () => void;
+  onOpenFind: (replace: boolean) => void;
+  onFindWithSelection: (query: string) => void;
   onSearchResult: (res: EditorSearchResult) => void;
   onEditorRef: (ref: EditorRef, mounted: boolean) => void;
+  onCopyPath?: () => void;
+  onRevealInFinder?: () => void;
   reveal?: Accessor<FileLocation | null>;
   onRevealed?: () => void;
+  focusRequest?: Accessor<number>;
   onFocusChange: (focused: boolean) => void;
-}): JSX.Element {
+}
+
+interface EditorRefState {
+  ref: EditorRef | null;
+  lastSyncedText: string;
+}
+
+function createBaseResolver(): (file: LoadedFile) => string {
+  let hasCached = false;
+  let lastSaved = "";
+  let lastPatch = "";
+  let lastBase = "";
+  return (file) => {
+    if (!file.diffPatch) return file.savedText;
+    if (hasCached && file.savedText === lastSaved && file.diffPatch === lastPatch) {
+      return lastBase;
+    }
+    hasCached = true;
+    lastSaved = file.savedText;
+    lastPatch = file.diffPatch;
+    lastBase = reconstructBaseFromPatch(file.savedText, file.diffPatch);
+    return lastBase;
+  };
+}
+
+function syncEditorValueIfChanged(state: EditorRefState, nextText: string): void {
+  if (state.ref && nextText !== state.lastSyncedText) {
+    state.lastSyncedText = nextText;
+    state.ref.setValue(nextText);
+  }
+}
+
+function handleEditorRefMount(
+  r: EditorRef | null,
+  props: EditorBodyProps,
+  state: EditorRefState,
+  applyReveal: () => void,
+): void {
+  state.ref = r;
+  if (!r) return;
+  syncEditorValueIfChanged(state, untracked(props.file).text);
+  if (untracked(props.active)) {
+    props.onEditorRef(r, true);
+    r.focus();
+    applyReveal();
+  }
+}
+
+function bindEditorRevealEffect(
+  props: EditorBodyProps,
+  getRef: () => EditorRef | null,
+): () => void {
+  const applyReveal = () => {
+    if (untracked(props.active) && revealInEditor(getRef(), props.file(), props.reveal?.())) {
+      props.onRevealed?.();
+    }
+  };
+  effect(() => {
+    void props.file();
+    void props.reveal?.();
+    applyReveal();
+  });
+  return applyReveal;
+}
+
+function bindEditorActiveEffect(
+  props: EditorBodyProps,
+  getRef: () => EditorRef | null,
+  applyReveal: () => void,
+): void {
+  let wasActive = untracked(props.active);
+  cleanup(() => {
+    const ref = getRef();
+    if (ref) props.onEditorRef(ref, false);
+  });
+  effect(() => {
+    const isActive = props.active();
+    const ref = getRef();
+    if (ref) {
+      if (isActive) {
+        props.onEditorRef(ref, true);
+        if (!wasActive) applyReveal();
+      } else if (wasActive) {
+        props.onEditorRef(ref, false);
+      }
+    }
+    wasActive = isActive;
+  });
+}
+
+function bindEditorRefAndReveal(
+  props: EditorBodyProps,
+  state: EditorRefState,
+): (r: EditorRef | null) => void {
+  const applyReveal = bindEditorRevealEffect(props, () => state.ref);
+  bindEditorActiveEffect(props, () => state.ref, applyReveal);
+  effect(() => syncEditorValueIfChanged(state, props.file().text));
+  return (r) => handleEditorRefMount(r, props, state, applyReveal);
+}
+
+function selectEditorLine(ref: EditorRef | null, text: string, line: number): void {
+  if (!ref) return;
+  ref.focus();
+  ref.setSelections([computeLineSelectionRange(text, line)]);
+}
+
+function openEditorContextMenu(
+  props: EditorBodyProps,
+  curRef: EditorRef | null,
+  at: { x: number; y: number },
+): void {
+  if (!desktopAvailable || !curRef) return;
+  const curFile = props.file();
+  const items = resolveEditorContextMenuItems({
+    readOnly: curFile.readOnly !== null,
+    untitled: isUntitledPath(curFile.path),
+    run: (cmd) => curRef.run(cmd),
+    onToggleSoftWrap: props.onToggleSoftWrap,
+    onOpenFind: props.onOpenFind,
+    onCopyPath: props.onCopyPath,
+    onRevealInFinder: props.onRevealInFinder,
+  });
+  void DesktopMenu.popup(items, at);
+}
+
+function handleEditorSelectionChange(
+  props: EditorBodyProps,
+  selections: readonly EditorSelection[],
+): void {
+  if (!props.active()) return;
+  const last = selections[selections.length - 1];
+  const hasSel = selections.some(
+    (s) => s.anchor.line !== s.head.line || s.anchor.column !== s.head.column,
+  );
+  props.onHasSelectionChange?.(hasSel);
+  if (last) {
+    props.onSelectionMetaChange?.(last.head.line, last.head.column, selections.length);
+    props.onCursorChange?.(last.head.line, last.head.column);
+  }
+}
+
+function EditorBody(props: EditorBodyProps): JSX.Element {
   const f = props.file;
   const initialSnapshot = untracked(f);
   const initialTheme = untracked(props.theme);
-  let editorRef: EditorRef | null = null;
-
-  cleanup(() => {
-    if (editorRef) props.onEditorRef(editorRef, false);
-  });
-
-  const applyReveal = () => {
-    if (revealInEditor(editorRef, f(), props.reveal?.())) props.onRevealed?.();
-  };
-  effect(applyReveal);
+  const state: EditorRefState = { ref: null, lastSyncedText: initialSnapshot.text };
+  const onRef = bindEditorRefAndReveal(props, state);
 
   const editorStyles = computed(() => buildEditorThemeStyles(props.theme()));
   const layout = computed(() =>
-    resolveEditorLayout(f().classification, props.fontStyle().fontSize),
+    resolveEditorLayout(
+      f().classification,
+      props.fontStyle().fontSize,
+      props.softWrapOverride?.(),
+    ),
   );
-  const decorations = signal(
-    computeSyntaxDecorations(
+  const syntaxDecorations = signal(
+    computeInitialSyntaxDecorations(
       initialSnapshot.text,
       initialSnapshot.classification.language,
       initialTheme,
       `${initialSnapshot.path}\0${initialTheme.id}`,
     ),
   );
-  bindEditorDecorationEffect(f, props.theme, decorations);
-  bindEditorFocusEffects(f, props.findShown, () => editorRef);
+  bindEditorDecorationEffect(f, props.theme, syntaxDecorations);
+  const resolveBase = createBaseResolver();
+  const gutterDiffDecorations = computed(() => {
+    const curFile = f();
+    const appearance = props.theme().appearance;
+    if (curFile.readOnly !== null) return [];
+    return computeGutterDiffDecorations(resolveBase(curFile), curFile.text, appearance);
+  });
+  const decorations = computed(() => [...syntaxDecorations(), ...gutterDiffDecorations()]);
+  bindActiveEditorFocus(props.active, f, props.findShown, () => state.ref, props.focusRequest);
 
   return (
     <Editor
-      testID="preview-editor"
-      ref={(r) => {
-        editorRef = r;
-        if (r) props.onEditorRef(r, true);
-        r?.focus();
-        applyReveal();
-      }}
-      autoFocus
+      testID={props.active() ? "preview-editor" : undefined}
+      ref={onRef}
+      autoFocus={untracked(props.active)}
       readOnly={f().readOnly !== null}
       defaultValue={initialSnapshot.text}
       language={f().classification.language}
-      onChange={({ value }) => props.onTextChange(value)}
-      onFocus={() => props.onFocusChange(true)}
-      onBlur={() => props.onFocusChange(false)}
-      onSearchChange={({ result }) => props.onSearchResult(result)}
-      onSelectionChange={({ selections }) => {
-        const last = selections[selections.length - 1];
-        if (last && props.onCursorChange) {
-          props.onCursorChange(last.head.line, last.head.column);
-        }
+      onChange={({ value }) => {
+        state.lastSyncedText = value;
+        props.onTextChange(value);
       }}
-      search={props.search()}
+      onFocus={() => {
+        if (props.active()) props.onFocusChange(true);
+      }}
+      onBlur={() => {
+        if (props.active()) props.onFocusChange(false);
+      }}
+      onSearchChange={({ result }) => {
+        if (props.active()) props.onSearchResult(result);
+      }}
+      onFindWithSelection={({ query }) => {
+        if (props.active()) props.onFindWithSelection(query);
+      }}
+      onLineNumberPress={({ line }) => selectEditorLine(state.ref, untracked(f).text, line)}
+      onContextMenu={(e) => openEditorContextMenu(props, state.ref, { x: e.x, y: e.y })}
+      onSelectionChange={({ selections }) => handleEditorSelectionChange(props, selections)}
+      search={props.active() ? props.search() : undefined}
       decorations={decorations()}
+      gutterDecorationsWidth={3}
       styles={editorStyles()}
       lineNumbers
       softWrap={layout().softWrap}
@@ -886,12 +1267,25 @@ function resolveEditorInstanceKey(
   return tab ? `${tab.id}\u0000${tab.doc.reloadSeq()}` : `${file.path}\u00000`;
 }
 
+const MONO_FALLBACKS = ["SF Mono", "Menlo", "monospace"] as const;
+const quoteFamily = (f: string) => (/^[\w-]+$/.test(f) ? f : `'${f}'`);
+
+/**
+ * The user's code font, then macOS's monospaced fonts: a family that is not installed (a preset such
+ * as "Cascadia Code") must fall back to monospace, never to the proportional system font.
+ */
+export function codeFontStack(family?: string): string {
+  const chosen = family?.trim() ?? "";
+  const chain = [chosen, ...MONO_FALLBACKS.filter((f) => f !== chosen)].filter(Boolean);
+  return chain.map(quoteFamily).join(", ");
+}
+
 function resolvePaneFontStyle(paneProps: PreviewPaneProps): {
   fontFamily?: string;
   fontSize: number;
 } {
   return {
-    fontFamily: paneProps.fontFamily?.() || undefined,
+    fontFamily: codeFontStack(paneProps.fontFamily?.()),
     fontSize: paneProps.fontSize?.() ?? 14,
   };
 }
@@ -907,18 +1301,165 @@ function isEditorFindVisible(open: boolean, file: LoadedFile | undefined): boole
 function buildSearchQuery(
   open: boolean,
   query: string,
-): { query: string; caseSensitive: boolean } | undefined {
-  return open && query.length > 0 ? { query, caseSensitive: false } : undefined;
+  caseSensitive: boolean,
+  wholeWord: boolean,
+  regex: boolean,
+): EditorSearch | undefined {
+  return open && query.length > 0 ? { query, caseSensitive, wholeWord, regex } : undefined;
+}
+
+function bindPathAction(
+  handler: ((filePath: string) => void) | undefined,
+  getPath: () => string,
+): (() => void) | undefined {
+  return handler ? () => handler(getPath()) : undefined;
+}
+
+function EditorHost(props: {
+  file: Accessor<LoadedFile>;
+  active: Accessor<boolean>;
+  softWrapOverride: Accessor<boolean | null>;
+  search: Accessor<EditorSearch | undefined>;
+  findShown: Accessor<boolean>;
+  fontStyle: Accessor<{ fontFamily?: string; fontSize: number }>;
+  theme: Accessor<EditorTheme>;
+  paneProps: PreviewPaneProps;
+  onHasSelectionChange: (hasSelection: boolean) => void;
+  onOpenFind: (replace: boolean) => void;
+  onFindWithSelection: (query: string) => void;
+  onSearchResult: (res: EditorSearchResult) => void;
+  onEditorRef: (ref: EditorRef, mounted: boolean) => void;
+  onEditorFocusChange: (focused: boolean) => void;
+}): JSX.Element {
+  const getPath = () => props.file().path;
+  return (
+    <EditorBody
+      file={props.file}
+      active={props.active}
+      softWrapOverride={props.softWrapOverride}
+      search={props.search}
+      findShown={props.findShown}
+      fontStyle={props.fontStyle}
+      theme={props.theme}
+      onTextChange={(val) => props.paneProps.onTextChange(getPath(), val)}
+      onCursorChange={props.paneProps.onCursorChange}
+      onSelectionMetaChange={props.paneProps.onSelectionMetaChange}
+      onHasSelectionChange={props.onHasSelectionChange}
+      onToggleSoftWrap={bindPathAction(props.paneProps.onToggleSoftWrap, getPath)}
+      onOpenFind={props.onOpenFind}
+      onFindWithSelection={props.onFindWithSelection}
+      onSearchResult={props.onSearchResult}
+      onEditorRef={props.onEditorRef}
+      onCopyPath={bindPathAction(props.paneProps.onCopyPath, getPath)}
+      onRevealInFinder={bindPathAction(props.paneProps.onRevealInFinder, getPath)}
+      reveal={props.paneProps.reveal}
+      onRevealed={props.paneProps.onRevealed}
+      focusRequest={props.paneProps.focusRequest}
+      onFocusChange={props.onEditorFocusChange}
+    />
+  );
+}
+
+function EditorStack(props: {
+  activeView: Accessor<string>;
+  file: Accessor<LoadedFile>;
+  tab?: Accessor<TabEntry | undefined>;
+  tabs?: Accessor<TabEntry[]>;
+  search: Accessor<EditorSearch | undefined>;
+  findShown: Accessor<boolean>;
+  fontStyle: Accessor<{ fontFamily?: string; fontSize: number }>;
+  theme: Accessor<EditorTheme>;
+  paneProps: PreviewPaneProps;
+  onHasSelectionChange: (hasSelection: boolean) => void;
+  onOpenFind: (replace: boolean) => void;
+  onFindWithSelection: (query: string) => void;
+  onSearchResult: (res: EditorSearchResult) => void;
+  onEditorRef: (ref: EditorRef, mounted: boolean) => void;
+  onEditorFocusChange: (focused: boolean) => void;
+}): JSX.Element {
+  const mountedEditorTabs = computed(() =>
+    props.tabs ? props.tabs().filter((t) => t.doc.editorMounted()) : [],
+  );
+  const editorKey = computed(() => resolveEditorInstanceKey(props.file(), props.tab?.()));
+
+  return (
+    <If
+      when={Boolean(props.tabs)}
+      else={
+        <If when={props.activeView() === "editor"}>
+          <Each of={[editorKey()]} key={(k) => k}>
+            {() => (
+              <EditorHost
+                file={props.file}
+                active={() => true}
+                softWrapOverride={() => props.tab?.()?.doc.softWrapOverride() ?? null}
+                search={props.search}
+                findShown={props.findShown}
+                fontStyle={props.fontStyle}
+                theme={props.theme}
+                paneProps={props.paneProps}
+                onHasSelectionChange={props.onHasSelectionChange}
+                onOpenFind={props.onOpenFind}
+                onFindWithSelection={props.onFindWithSelection}
+                onSearchResult={props.onSearchResult}
+                onEditorRef={props.onEditorRef}
+                onEditorFocusChange={props.onEditorFocusChange}
+              />
+            )}
+          </Each>
+        </If>
+      }
+    >
+      {/* Keep-alive `<Editor>` per mounted tab preserves per-tab undo stack & scroll offset. */}
+      <Each of={mountedEditorTabs()} key={(t) => `${t.id}\u0000${t.doc.reloadSeq()}`}>
+        {(tabEntry) => {
+          const tabFile = computed(() => toLoadedFileSnapshot(tabEntry()));
+          const isActive = computed(
+            () => props.activeView() === "editor" && tabEntry().path() === props.file().path,
+          );
+          return (
+            <View
+              style={{
+                display: isActive() ? "flex" : "none",
+                flex: 1,
+                flexDirection: "column",
+              }}
+            >
+              <EditorHost
+                file={tabFile}
+                active={isActive}
+                softWrapOverride={() => tabEntry().doc.softWrapOverride()}
+                search={props.search}
+                findShown={props.findShown}
+                fontStyle={props.fontStyle}
+                theme={props.theme}
+                paneProps={props.paneProps}
+                onHasSelectionChange={props.onHasSelectionChange}
+                onOpenFind={props.onOpenFind}
+                onFindWithSelection={props.onFindWithSelection}
+                onSearchResult={props.onSearchResult}
+                onEditorRef={props.onEditorRef}
+                onEditorFocusChange={props.onEditorFocusChange}
+              />
+            </View>
+          );
+        }}
+      </Each>
+    </If>
+  );
 }
 
 function PreviewBody(props: {
   file: Accessor<LoadedFile>;
   tab?: Accessor<TabEntry | undefined>;
   diffLayout: Signal<DiffLayout>;
-  search: Accessor<{ query: string; caseSensitive: boolean } | undefined>;
+  search: Accessor<EditorSearch | undefined>;
   findShown: Accessor<boolean>;
   theme: Accessor<EditorTheme>;
   paneProps: PreviewPaneProps;
+  onHasSelectionChange: (hasSelection: boolean) => void;
+  onOpenFind: (replace: boolean) => void;
+  onFindWithSelection: (query: string) => void;
   onSearchResult: (res: EditorSearchResult) => void;
   onEditorRef: (ref: EditorRef, mounted: boolean) => void;
   onEditorFocusChange: (focused: boolean) => void;
@@ -935,7 +1476,6 @@ function PreviewBody(props: {
   const fontStyle = computed(() => resolvePaneFontStyle(props.paneProps));
   const currentTab = () => (props.tab ? props.tab() : undefined);
   const tabKey = computed(() => resolveTabKey(props.file(), currentTab()));
-  const editorKey = computed(() => resolveEditorInstanceKey(props.file(), currentTab()));
 
   return (
     <View class="flex-1" style={{ backgroundColor: props.theme().ui.background }}>
@@ -945,6 +1485,7 @@ function PreviewBody(props: {
           diffLayout={props.diffLayout}
           fontStyle={fontStyle}
           theme={props.theme}
+          onRevertChange={props.paneProps.onTextChange}
         />
       </If>
       <If when={activeView() === "quicklook"}>
@@ -1011,61 +1552,106 @@ function PreviewBody(props: {
       <If when={activeView() === "audio"}>
         <AudioBody file={props.file} theme={props.theme} />
       </If>
-      <If when={activeView() === "editor"}>
-        <Each of={[editorKey()]} key={(k) => k}>
-          {() => (
-            <EditorBody
-              file={props.file}
-              search={props.search}
-              findShown={props.findShown}
-              fontStyle={fontStyle}
-              theme={props.theme}
-              onTextChange={(val) => props.paneProps.onTextChange(props.file().path, val)}
-              onCursorChange={props.paneProps.onCursorChange}
-              onSearchResult={props.onSearchResult}
-              onEditorRef={props.onEditorRef}
-              reveal={props.paneProps.reveal}
-              onRevealed={props.paneProps.onRevealed}
-              onFocusChange={props.onEditorFocusChange}
-            />
-          )}
-        </Each>
-      </If>
+      <EditorStack
+        activeView={activeView}
+        file={props.file}
+        tab={props.tab}
+        tabs={props.paneProps.tabs}
+        search={props.search}
+        findShown={props.findShown}
+        fontStyle={fontStyle}
+        theme={props.theme}
+        paneProps={props.paneProps}
+        onHasSelectionChange={props.onHasSelectionChange}
+        onOpenFind={props.onOpenFind}
+        onFindWithSelection={props.onFindWithSelection}
+        onSearchResult={props.onSearchResult}
+        onEditorRef={props.onEditorRef}
+        onEditorFocusChange={props.onEditorFocusChange}
+      />
     </View>
+  );
+}
+
+interface ActiveEditorState {
+  ref: EditorRef | null;
+  hasSelection: boolean;
+}
+
+function updateActiveEditorRef(
+  state: ActiveEditorState,
+  editorFocused: Signal<boolean>,
+  r: EditorRef,
+  mounted: boolean,
+): void {
+  if (mounted) {
+    state.ref = r;
+  } else if (state.ref === r) {
+    state.ref = null;
+    editorFocused.set(false);
+    state.hasSelection = false;
+  }
+}
+
+function openEditorFindBar(
+  state: ActiveEditorState,
+  canReplace: boolean,
+  findShown: boolean,
+  replaceOpen: Signal<boolean>,
+  findOpen: Signal<boolean>,
+  withReplace: boolean,
+): void {
+  if (withReplace && canReplace) replaceOpen.set(true);
+  if (!findShown && state.hasSelection) state.ref?.run("findWithSelection");
+  findOpen.set(true);
+}
+
+function bindFindBarKeymap(
+  findShown: Accessor<boolean>,
+  editorFocused: Accessor<boolean>,
+  findOpen: Signal<boolean>,
+  openFindBar: (withReplace: boolean) => void,
+): void {
+  cleanup(
+    keymap.bind({
+      "mod+f": () => {
+        if (findShown()) findOpen.set(false);
+        else if (editorFocused()) openFindBar(false);
+      },
+      "mod+alt+f": () => {
+        if (editorFocused() || findShown()) openFindBar(true);
+      },
+    }),
   );
 }
 
 export function PreviewPane(props: PreviewPaneProps): JSX.Element {
   const findOpen = signal(false);
   const findQuery = signal("");
+  const replaceOpen = signal(false);
+  const replaceQuery = signal("");
+  const caseSensitive = signal(false);
+  const wholeWord = signal(false);
+  const regex = signal(false);
   const searchResult = signal<EditorSearchResult | null>(null);
   const editorFocused = signal(false);
   const diffLayout = signal<DiffLayout>("split");
-  let activeEditorRef: EditorRef | null = null;
+  const state: ActiveEditorState = { ref: null, hasSelection: false };
 
   const activeTheme = computed(() => (props.theme ? props.theme() : EDITOR_THEMES[0]));
   const findShown = computed(() => isEditorFindVisible(findOpen(), props.file()));
-  const searchParam = computed(() => buildSearchQuery(findOpen(), findQuery()));
-
-  cleanup(
-    keymap.bind("mod+f", () => {
-      if (findShown()) findOpen.set(false);
-      else if (editorFocused()) findOpen.set(true);
-    }),
+  const canReplace = computed(() => props.file()?.readOnly === null);
+  const searchParam = computed(() =>
+    buildSearchQuery(findOpen(), findQuery(), caseSensitive(), wholeWord(), regex()),
   );
+  const openFindBar = (withReplace: boolean) =>
+    openEditorFindBar(state, canReplace(), findShown(), replaceOpen, findOpen, withReplace);
 
+  bindFindBarKeymap(findShown, editorFocused, findOpen, openFindBar);
   effect(() => {
     if (!findQuery()) searchResult.set(null);
   });
 
-  const handleEditorRef = (r: EditorRef, mounted: boolean) => {
-    if (mounted) {
-      activeEditorRef = r;
-    } else if (activeEditorRef === r) {
-      activeEditorRef = null;
-      editorFocused.set(false);
-    }
-  };
   const currentFile = () => props.file()!;
 
   return (
@@ -1076,9 +1662,17 @@ export function PreviewPane(props: PreviewPaneProps): JSX.Element {
             <FindBar
               findOpen={findOpen}
               findQuery={findQuery}
+              replaceOpen={replaceOpen}
+              replaceQuery={replaceQuery}
+              caseSensitive={caseSensitive}
+              wholeWord={wholeWord}
+              regex={regex}
+              canReplace={canReplace}
               searchResult={searchResult}
               theme={activeTheme}
-              onRunEditorCmd={(cmd) => activeEditorRef?.run(cmd)}
+              onRunEditorCmd={(cmd) => state.ref?.run(cmd)}
+              onReplace={(text) => state.ref?.replace(text)}
+              onReplaceAll={(text) => void state.ref?.replaceAll(text)}
             />
           </If>
           <PreviewBody
@@ -1089,8 +1683,16 @@ export function PreviewPane(props: PreviewPaneProps): JSX.Element {
             findShown={findShown}
             theme={activeTheme}
             paneProps={props}
+            onHasSelectionChange={(hasSel) => {
+              state.hasSelection = hasSel;
+            }}
+            onOpenFind={openFindBar}
+            onFindWithSelection={(q) => {
+              findQuery.set(q);
+              findOpen.set(true);
+            }}
             onSearchResult={(res) => searchResult.set(res)}
-            onEditorRef={handleEditorRef}
+            onEditorRef={(r, mounted) => updateActiveEditorRef(state, editorFocused, r, mounted)}
             onEditorFocusChange={(focused) => editorFocused.set(focused)}
           />
         </View>

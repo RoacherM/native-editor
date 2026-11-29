@@ -1,5 +1,5 @@
-// Per-user cache directory and per-process Finder open queue, shared by
-// launcher.c and finder_bridge.m. DESIGN.md「术语与边界」.
+// Per-user cache directory and per-process CLI open queue, used by
+// launcher.c. DESIGN.md「术语与边界」.
 //
 // Layout: ~/Library/Caches/dev.byronwayne.aed/open-<pid>/<seq>.path, one file
 // per path to open, written as .<seq>.tmp (O_CREAT|O_EXCL|O_NOFOLLOW, 0600)

@@ -52,7 +52,7 @@ rm -rf "${INSTALL_DIR:?}/Native Editor.app" "${INSTALL_DIR:?}/${APP_NAME:?}"
 mv "$TMP_DIR/$APP_NAME" "$INSTALL_DIR/$APP_NAME"
 
 xattr -cr "$INSTALL_DIR/$APP_NAME" 2>/dev/null || true
-for bin in libFinderBridge.dylib AedCore set_default_handlers Aed; do
+for bin in AedCore set_default_handlers Aed; do
   if [ -f "$INSTALL_DIR/$APP_NAME/Contents/MacOS/$bin" ]; then
     codesign --force --sign - "$INSTALL_DIR/$APP_NAME/Contents/MacOS/$bin" 2>/dev/null || true
   fi

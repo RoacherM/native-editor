@@ -178,24 +178,18 @@ describe("classify, multimedia probes & Ghostty config verification", () => {
     expect(manifest.capabilities.process.env).toContain("AED_OPEN_FILE");
   });
 
-  test("normalizes Mach-O LC_BUILD_VERSION minos/sdk to macOS 11.0 / 14.0 to prevent LaunchServices -10825 error", async () => {
+  test("package-macos.sh targets macOS 14.0 without DYLD injection or manual Info.plist patching", async () => {
     const script = decodeURIComponent(new URL("./scripts/package-macos.sh", import.meta.url).pathname);
-    const dir = `/tmp/aed-macho-${Date.now().toString(36)}`;
-    try {
-      await shExec([
-        `mkdir -p "${dir}/MacOS"`,
-        `awk "/<< 'PYEOF'/{f=1;next} /^PYEOF/{f=0} f" "${script}" > "${dir}/step.py"`,
-        `python3 -I -c "import plistlib,struct; plistlib.dump({},open('${dir}/Info.plist','wb')); b=bytearray(56); struct.pack_into('<I',b,0,0xFEEDFACF); struct.pack_into('<I',b,16,1); struct.pack_into('<IIIIII',b,32,0x32,24,1,0x1B0000,0x1B0000,0); open('${dir}/MacOS/AedCore','wb').write(b); open('${dir}/MacOS/raw','wb').write(b'\\x01\\x02\\x03')"`,
-      ]);
-      const out = await shExec([
-        `python3 -I "${dir}/step.py" "${dir}/Info.plist" "${dir}/MacOS"`,
-        `python3 -I "${dir}/step.py" "${dir}/Info.plist" "${dir}/MacOS"`,
-        `python3 -I -c "import struct; b=open('${dir}/MacOS/AedCore','rb').read(); m,s=struct.unpack_from('<II',b,44); r=open('${dir}/MacOS/raw','rb').read().hex(); print(f'MACHO_{m:#010x}_{s:#010x}_RAW_{r}')"`,
-      ]);
-      expect(out).toContain("MACHO_0x000b0000_0x000e0000_RAW_010203");
-    } finally {
-      await shExec(`rm -rf "${dir}"`);
-    }
+    const out = await shExec([
+      `echo TARGET_$(grep -c 'MACOSX_DEPLOYMENT_TARGET="14.0"' "${script}" || true)`,
+      `echo MINOS_$(grep -c 'mmacosx-version-min=14.0' "${script}" || true)`,
+      `echo BRIDGE_$(grep -c 'finder_bridge' "${script}" || true)`,
+      `echo PYEOF_$(grep -c 'PYEOF' "${script}" || true)`,
+    ]);
+    expect(out).toContain("TARGET_1");
+    expect(out).toContain("MINOS_2");
+    expect(out).toContain("BRIDGE_0");
+    expect(out).toContain("PYEOF_0");
   });
 });
 
@@ -373,7 +367,8 @@ interface Scratch {
 async function withScratch(
   files: Record<string, string>,
   body: (s: Scratch) => Promise<void>,
-  extra: (dir: string) => string[] = () => []
+  extra: (dir: string) => string[] = () => [],
+  extraHostParams: Record<string, unknown> = {},
 ) {
   const { dir, remove } = await makeScratch((d) => [
     ...Object.entries(files).map(([n, c]) => `printf '${c}\\n' > ${d}/${n}`),
@@ -384,7 +379,7 @@ async function withScratch(
     width: 1280,
     height: 800,
     clock: {},
-    host: { params: { workspaceRoot: dir } },
+    host: { params: { workspaceRoot: dir, ...extraHostParams } },
   });
   const write = async (name: string, content: string) => {
     await shExec(`printf '${content}\\n' > ${dir}/${name}`);
@@ -438,13 +433,15 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     });
     await cleanApp.waitFor("id:welcome-panel");
     expect(cleanApp.shows("id:welcome-panel")).toBe(true);
-    expect(cleanApp.shows("text:Aed")).toBe(true);
-    expect(cleanApp.shows("text:Open Folder")).toBe(false);
-    expect(cleanApp.shows("id:welcome-open-folder")).toBe(false);
-    expect(cleanApp.shows("id:welcome-shortcut-hints")).toBe(true);
-    expect(cleanApp.shows("text:Open folder")).toBe(true);
+    expect(cleanApp.shows("id:welcome-actions")).toBe(true);
+    expect(cleanApp.shows("id:welcome-open-folder")).toBe(true);
+    expect(cleanApp.shows("id:welcome-new-file")).toBe(true);
+    expect(cleanApp.shows("id:welcome-toggle-terminal")).toBe(true);
+    expect(cleanApp.shows("text:Aed")).toBe(false);
+    expect(cleanApp.shows("text:Open Folder…")).toBe(true);
     expect(cleanApp.shows("text:Terminal")).toBe(true);
-    expect(cleanApp.spanStyle("text:Aed").color).toBe("#c0caf5ff");
+    expect(cleanApp.spanStyle("text:Open Folder…").color).toBe("#c0caf5ff");
+    expect(cleanApp.shows("id:status-bar")).toBe(false);
     expect(cleanApp.shows("id:workspace-tree")).toBe(false);
     expect(cleanApp.shows("id:theme-preset-tokyo-night")).toBe(false);
     expect(cleanApp.shows("id:sidebar-refresh")).toBe(false);
@@ -455,11 +452,13 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     expect(cleanApp.shows("id:titlebar-toggle-terminal")).toBe(false);
     expect(cleanApp.shows("text:main")).toBe(false);
 
-    // Shrinking viewport below minimum window dimensions must not crush the poster grid
-    await cleanApp.setViewport(280, 450);
-    expect(cleanApp.spanStyle("text:Aed").fontSize).toBeGreaterThanOrEqual(56);
+    // Minimum window size 760×520 keeps all three welcome action tiles visible cleanly
+    await cleanApp.setViewport(760, 520);
+    expect(cleanApp.shows("id:welcome-open-folder")).toBe(true);
+    expect(cleanApp.shows("id:welcome-new-file")).toBe(true);
+    expect(cleanApp.shows("id:welcome-toggle-terminal")).toBe(true);
 
-    // Subsequent launches with saved recentWorkspaces must stay on WelcomePanel poster
+    // Subsequent launches with saved recentWorkspaces must stay on WelcomePanel
     // (listing recent workspaces for 1-click access) instead of forcibly opening the old folder.
     const returningApp = await open("./App.tsx", {
       platform: "macos",
@@ -471,12 +470,14 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     });
     await returningApp.waitFor("id:welcome-recent-fixtures");
     expect(returningApp.shows("id:welcome-panel")).toBe(true);
-    expect(returningApp.shows("id:welcome-shortcut-hints")).toBe(true);
+    expect(returningApp.shows("id:welcome-actions")).toBe(true);
+    expect(returningApp.shows("id:status-bar")).toBe(false);
     expect(returningApp.shows("id:empty-editor-panel")).toBe(false);
     expect(returningApp.shows("id:workspace-tree")).toBe(false);
     await returningApp.press("id:welcome-recent-fixtures");
     await returningApp.waitFor("id:empty-editor-panel");
     expect(returningApp.shows("id:workspace-tree")).toBe(true);
+    expect(returningApp.shows("id:status-bar")).toBe(true);
     expect(returningApp.shows("id:titlebar-toggle-sidebar")).toBe(true);
     expect(returningApp.shows("id:titlebar-toggle-terminal")).toBe(true);
   });
@@ -608,7 +609,9 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     await app.waitFor("id:font-settings-dialog");
     expect(app.shows("id:theme-preset-tokyo-night")).toBe(true);
     await app.press("id:theme-preset-tokyo-night");
-    await app.press("id:font-preset-Menlo");
+    await app.type("id:font-family-input", "Menlo");
+    await app.waitFor("id:font-family-option-Menlo");
+    await app.press("id:font-family-option-Menlo");
     await app.press("id:font-size-inc");
     expect(app.shows("text:15px")).toBe(true);
     await app.press("id:font-reset-btn");
@@ -619,6 +622,7 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     expect(app.shows("text:fixtures")).toBe(true);
     await app.press("id:titlebar-quick-open");
     await app.waitFor("id:command-palette");
+    expect(app.shows("id:command-palette-footer")).toBe(true);
     await app.type("id:command-palette", "guide.md");
     await app.keyboard.press("enter");
     await app.waitFor("id:preview-markdown");
@@ -643,10 +647,11 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     await app.press("id:mode-preview");
     await app.waitFor("id:preview-mermaid");
 
-    // 14. Dynamic Terminal (resizable pane + shell dropdown selector, no external button)
+    // 14. Dynamic Terminal (resizable pane + clean add/hide toolbar, no shell switcher or external button)
     await app.press("id:titlebar-toggle-terminal");
     await app.waitFor("id:terminal-pane");
-    expect(app.shows("id:terminal-shell-select")).toBe(true);
+    expect(app.shows("id:terminal-shell-select")).toBe(false);
+    expect(app.shows("id:terminal-hide-btn")).toBe(true);
     expect(app.shows("id:terminal-external-btn")).toBe(false);
     expect(app.shows("id:terminal-view")).toBe(true);
     expect(app.shows("id:terminal-input")).toBe(false);
@@ -922,18 +927,65 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     await termType(app, "exit\r");
     await app.waitUntil(() => !app.shows("id:terminal-pane"), { timeout: 8000 });
     await runInTerminal(app, "true", "SHELL_BACK");
-    expect(app.texts().some((t) => t.startsWith("1: "))).toBe(false);
-    expect(app.texts().some((t) => t.startsWith("2: "))).toBe(true);
+    // A fresh shell, named for what it runs: no ever-growing counter ("2: zsh") in the title.
+    expect(app.texts().some((t) => /^\d+: /.test(t))).toBe(false);
+    expect(app.shows("id:terminal-tab-2")).toBe(true);
+  });
+
+  test("terminal tabs are numbered by position only when there are several, and renumber as tabs close", async () => {
+    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    await runInTerminal(app, "true", "ONE_UP");
+    const titles = () => app.texts().filter((t) => /^\d+ · |^zsh$|^bash$|^sh$/.test(t));
+    expect(titles().some((t) => /^\d+ · /.test(t))).toBe(false);
+    await app.press("id:terminal-add-btn");
+    await app.press("id:terminal-add-btn");
+    await app.waitUntil(() => app.shows("id:terminal-tab-3"), { timeout: 8000 });
+    await app.waitUntil(() => titles().filter((t) => /^[123] · /.test(t)).length === 3, { timeout: 8000 });
+    await app.press("id:terminal-tab-close-1");
+    // Two left: they read 1 and 2, not 2 and 3.
+    await app.waitUntil(() => titles().filter((t) => /^[12] · /.test(t)).length === 2, { timeout: 8000 });
+    expect(titles().some((t) => t.startsWith("3 · "))).toBe(false);
+  });
+
+  test("the window reopens with the panels as it left them (aed.layout)", async () => {
+    const app = await open("./App.tsx", {
+      platform: "macos", width: 1280, height: 800,
+      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+      storage: { "aed.layout": JSON.stringify({ sidebar: false, sidebarWidth: 260, terminal: true, terminalHeight: 200 }) },
+    });
+    await app.waitFor("id:terminal-pane");
+    expect(app.shows("id:workspace-tree")).toBe(false);
+  });
+
+  test("closing the last terminal tab with its × closes the panel, like `exit` (VS Code, Ghostty)", async () => {
+    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    await runInTerminal(app, "true", "LAST_TAB_UP");
+    await app.press("id:terminal-tab-close-1");
+    await app.waitUntil(() => !app.shows("id:terminal-pane"), { timeout: 8000 });
+    // Reopening starts one fresh shell, not a leftover tab spawned behind the user's back.
+    await runInTerminal(app, "true", "REOPENED");
+    expect(app.shows("id:terminal-tab-close-1")).toBe(false);
+    expect(app.shows("id:terminal-tab-close-2")).toBe(true);
+    expect(app.shows("id:terminal-tab-close-3")).toBe(false);
+  });
+
+  test("the panel's hide button closes the terminal but keeps its shells for ⌘J", async () => {
+    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    await runInTerminal(app, "export AED_KEPT=still-here", "KEPT_SET");
+    await app.press("id:terminal-hide-btn");
+    await app.waitUntil(() => !app.shows("id:terminal-pane"), { timeout: 8000 });
+    await runInTerminal(app, 'echo "V=$AED_KEPT"', "KEPT_READ");
+    expect(app.texts().some((t) => t.startsWith("V=still-here"))).toBe(true);
   });
 
   test("a shell exiting closes only its tab", async () => {
     const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
     await runInTerminal(app, "true", "FIRST_UP");
     await app.press("id:terminal-add-btn");
-    await app.waitUntil(() => app.texts().some((t) => t.startsWith("2: ")), { timeout: 8000 });
+    await app.waitUntil(() => app.shows("id:terminal-tab-2"), { timeout: 8000 });
     await runInTerminal(app, "true", "SECOND_UP");
     await termType(app, "exit\r");
-    await app.waitUntil(() => !app.texts().some((t) => t.startsWith("2: ")), { timeout: 8000 });
+    await app.waitUntil(() => !app.shows("id:terminal-tab-2"), { timeout: 8000 });
     expect(app.shows("id:terminal-pane")).toBe(true);
     await runInTerminal(app, "true", "FIRST_STILL_UP");
   });
@@ -1717,29 +1769,32 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
     );
   });
 
-  test("the packaged Info.plist claims Default only for document types, and installing never takes over default apps by itself", async () => {
-    // Runs package-macos.sh's own Info.plist step on a throwaway plist.
+  test("nsh.json declares document fileTypes + exported UTIs and package-macos.sh never auto-claims defaults", async () => {
     const script = decodeURIComponent(new URL("./scripts/package-macos.sh", import.meta.url).pathname);
-    const listAnyData =
-      `import json,sys; t=[x for x in json.load(sys.stdin) if 'public.data' in x['LSItemContentTypes']]; ` +
-      `print('ANYDATA_'+'_'.join(x['CFBundleTypeRole']+x['LSHandlerRank'] for x in t))`;
-    const out = await shExec([
-      `D=$(mktemp -d)`,
-      `mkdir "$D/MacOS"`,
-      `python3 -I -c "import plistlib,sys; plistlib.dump({}, open(sys.argv[1], 'wb'))" "$D/Info.plist"`,
-      `awk "/<< 'PYEOF'/{f=1;next} /^PYEOF/{f=0} f" "${script}" > "$D/step.py"`,
-      `python3 -I "$D/step.py" "$D/Info.plist" "$D/MacOS"`,
-      `plutil -extract CFBundleDocumentTypes json -o - "$D/Info.plist" | python3 -I -c "${listAnyData}"`,
-      `echo AUTO_$(grep -c FIRST_INSTALL "${script}" || true)`,
-      `rm -rf "$D"`,
-    ]);
-    expect(out).toContain("ANYDATA_ViewerAlternate");
+    const out = await shExec(`echo AUTO_$(grep -c FIRST_INSTALL "${script}" || true)`);
     expect(out).toContain("AUTO_0");
+    expect(manifest.fileTypes.find((t) => t.name === "Document & Source File")?.role).toBe("editor");
+    expect(manifest.fileTypes.find((t) => t.name === "Any File")).toEqual({
+      name: "Any File",
+      role: "viewer",
+      contentTypes: ["public.data"],
+    });
+    expect(manifest.fileTypes.find((t) => t.name === "Folder")).toEqual({
+      name: "Folder",
+      role: "viewer",
+      contentTypes: ["public.folder"],
+    });
+    const exportedIds = manifest.macos.infoPlist.UTExportedTypeDeclarations.map((u) => u.UTTypeIdentifier);
+    expect(exportedIds).toContain("dev.byronwayne.aed.mermaid");
+    expect(exportedIds).toContain("dev.byronwayne.aed.jsonl");
   });
 
-  test("nsh.json grants no network hosts and no remote web pages, and lets the app read its queue path", () => {
+  test("nsh.json grants no network hosts and no remote web pages, and declares application/homeDir/statusBar/openQueue", () => {
     expect(manifest.capabilities.network.hosts).toEqual([]);
     expect(manifest.capabilities.webview.hosts).toEqual([]);
+    expect(manifest.capabilities.application).toBe(true);
+    expect(manifest.capabilities.homeDir).toBe(true);
+    expect(manifest.capabilities.statusBar).toBe(true);
     expect(manifest.capabilities.process.env).toContain("AED_OPEN_QUEUE");
   });
 
@@ -2157,18 +2212,21 @@ describe("terminal: libghostty-vt sessions & the PTY (I-019)", () => {
     await app.waitFor("id:command-palette");
   });
 
-  test("picking another shell keeps a used session and opens the new shell in a new tab", async () => {
-    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+  test("adding a terminal tab keeps a used session intact and ignores legacy aed.shell storage", async () => {
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      storage: { "aed.shell": "/bin/bash" },
+    });
     await runInTerminal(app, "true", "USED_SHELL");
-    const firstTitle = app.texts().find((t) => t.startsWith("1: "));
-    expect(firstTitle).toBeDefined();
-    await app.press("id:terminal-shell-trigger");
-    await app.press("id:shell-option-sh");
-    await app.waitFor("text:2: sh");
-    expect(showsText(app, firstTitle!)).toBe(true);
+    expect(app.shows("id:terminal-tab-1")).toBe(true);
+    await app.press("id:terminal-add-btn");
+    await app.waitFor("text:2 · zsh");
+    expect(app.shows("id:terminal-tab-1")).toBe(true);
     await runInTerminal(app, "echo $0", "IN_NEW_TAB");
-    expect(app.texts().some((t) => /^-?sh$/.test(t))).toBe(true);
-    await app.press(`text:${firstTitle}`);
+    expect(app.texts().some((t) => t.includes("zsh"))).toBe(true);
+    await app.press("id:terminal-tab-1");
     await app.waitUntil(() => showsText(app, "USED_SHELL"), { timeout: 3000 });
   });
 });
@@ -2200,6 +2258,41 @@ describe("per-tab undo isolation, priority banner, mode pills & find match count
         await app.waitUntil(() => app.texts().some((t) => t.includes("ALPHA_EDIT")), {
           timeout: 3000,
         });
+      },
+    );
+  });
+
+  test("switching tabs preserves each tab's own ⌘Z undo stack", async () => {
+    await withScratch(
+      { "a.ts": "const ALPHA_KEEP = 1;", "b.ts": "const BETA_KEEP = 2;" },
+      async ({ app }) => {
+        await editTab(app, "ALPHAUNDO");
+        await app.press("text:b.ts");
+        await app.waitUntil(() => showsText(app, "const BETA_KEEP = 2;"), { timeout: 3000 });
+        await app.type("id:preview-editor", "BETAUNDO");
+        await app.press("id:tab-select-a.ts");
+        await app.waitUntil(() => app.texts().some((t) => t.includes("ALPHAUNDO")), {
+          timeout: 3000,
+        });
+        await app.keyboard.press("mod+z");
+        await app.waitUntil(
+          () =>
+            app.texts().some((t) => t === "const ALPHA_KEEP = 1;") &&
+            !app.texts().some((t) => t.includes("ALPHAUNDO")),
+          { timeout: 3000 },
+        );
+
+        await app.press("id:tab-select-b.ts");
+        await app.waitUntil(() => app.texts().some((t) => t.includes("BETAUNDO")), {
+          timeout: 3000,
+        });
+        await app.keyboard.press("mod+z");
+        await app.waitUntil(
+          () =>
+            app.texts().some((t) => t === "const BETA_KEEP = 2;") &&
+            !app.texts().some((t) => t.includes("BETAUNDO")),
+          { timeout: 3000 },
+        );
       },
     );
   });
@@ -2305,5 +2398,434 @@ describe("per-tab undo isolation, priority banner, mode pills & find match count
       },
       (dir) => [`printf 'needle one\\nneedle two\\nneedle three\\n' > ${dir}/search.txt`],
     );
+  });
+
+  test("Find & Replace toggles case sensitivity and replaces all matches", async () => {
+    await withScratch(
+      { "replace.txt": "foo FOO foo" },
+      async ({ app }) => {
+        await app.keyboard.press("mod+alt+f");
+        await app.waitFor("id:editor-replace-input");
+        await app.type("id:editor-find-input", "foo");
+        await app.waitUntil(() => showsText(app, "1/3"), { timeout: 3000 });
+
+        await app.press("id:find-case-btn");
+        await app.waitUntil(() => showsText(app, "1/2"), { timeout: 3000 });
+
+        await app.type("id:editor-replace-input", "bar");
+        await app.press("id:find-replace-all-btn");
+        await app.waitUntil(
+          () => showsText(app, "bar FOO bar") && showsText(app, "•"),
+          { timeout: 3000 },
+        );
+      },
+    );
+  });
+
+  test("DiffView hunk revert updates buffer and syncs back into keep-alive Editor", async () => {
+    await withScratch(
+      { "a.ts": "const V = 1;" },
+      async ({ app }) => {
+        await editTab(app, "NEW_");
+        await app.waitUntil(() => app.texts().some((t) => t.includes("NEW_const V = 1;")), {
+          timeout: 3000,
+        });
+
+        await app.press("id:mode-diff");
+        await app.waitFor("id:diff-revert-hunk-0");
+        await app.waitUntil(() => app.texts().some((t) => t.includes("+1 −1")), {
+          timeout: 3000,
+        });
+        await app.press("id:diff-expand-toggle");
+        await app.press("id:diff-revert-hunk-0");
+
+        await app.press("id:mode-source");
+        await app.waitFor("id:preview-editor");
+        await app.waitUntil(
+          () =>
+            showsText(app, "const V = 1;") &&
+            !app.texts().some((t) => t.includes("NEW_")),
+          { timeout: 3000 },
+        );
+      },
+    );
+  });
+
+  test("Quick Open :line, > mode switch, and everyday shortcuts work together", async () => {
+    await withScratch(
+      { "anchor.txt": "ANCHOR_READY" },
+      async ({ app }) => {
+        await app.press("text:lines.ts");
+        await app.waitUntil(() => showsText(app, "line one"), { timeout: 3000 });
+
+        await app.keyboard.press("ctrl+g");
+        await app.waitFor("id:command-palette");
+        await app.type("id:command-palette", "3");
+        await app.keyboard.press("enter");
+        await app.waitUntil(() => showsText(app, "Ln 3, Col 1"), { timeout: 3000 });
+
+        await app.keyboard.press("mod+p");
+        await app.waitFor("id:command-palette");
+        await app.type("id:command-palette", ">");
+        await app.waitUntil(() => showsText(app, "View: Toggle Word Wrap"), { timeout: 3000 });
+        await app.keyboard.press("escape");
+        await app.waitUntil(() => !app.shows("id:command-palette"), { timeout: 3000 });
+
+        await app.keyboard.press("alt+z");
+        await app.press("text:doc.md");
+        await app.waitFor("id:preview-markdown");
+
+        await app.keyboard.press("mod+shift+v");
+        await app.waitFor("id:preview-editor");
+        await app.keyboard.press("mod+shift+v");
+        await app.waitFor("id:preview-markdown");
+
+        await app.keyboard.press("mod+2");
+        await app.waitUntil(() => showsText(app, "line one"), { timeout: 3000 });
+        await app.keyboard.press("mod+3");
+        await app.waitFor("id:preview-markdown");
+        await app.keyboard.press("mod+shift+[");
+        await app.waitUntil(() => showsText(app, "line one"), { timeout: 3000 });
+        await app.keyboard.press("mod+shift+]");
+        await app.waitFor("id:preview-markdown");
+      },
+      (dir) => [
+        `printf 'line one\\nline two\\nline three\\nline four\\n' > ${dir}/lines.ts`,
+        `printf '# Doc Heading\\n' > ${dir}/doc.md`,
+      ],
+    );
+  });
+});
+
+describe("Phase 0.5 basic editor baseline: sidebar CRUD, untitled tabs, reopen closed, tab/editor context menus", () => {
+  test("Sidebar right-click creates nested files/folders, renames (migrating tabs), duplicates, and moves to isolated Trash", async () => {
+    const { dir, remove } = await makeScratch((d) => [
+      `printf 'ANCHOR_OK\\n' > ${d}/anchor.txt`,
+      `printf 'const ORIG = 1;\\n' > ${d}/target.ts`,
+    ]);
+    const trashDir = `${dir}/.test-trash`;
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      clock: {},
+      host: {
+        params: {
+          workspaceRoot: dir,
+          trashDir,
+          suppressFinderReveal: true,
+        },
+      },
+    });
+    try {
+      await app.waitFor("text:anchor.txt");
+      await app.waitFor("text:target.ts");
+
+      // Right-click unopened sidebar row `target.ts` -> New File (nested sub/created.ts)
+      await app.rightClick("text:target.ts");
+      await app.chooseMenuItem("New File…");
+      await app.waitFor("id:file-prompt-dialog");
+      await app.type("id:file-prompt-input", "sub/created.ts");
+      await app.press("id:file-prompt-confirm-btn");
+      await app.waitFor("id:tab-select-created.ts");
+      await app.waitUntil(() => !app.shows("id:file-prompt-dialog"), { timeout: 3000 });
+
+      // New Folder via sidebar row
+      await app.rightClick("text:target.ts");
+      await app.chooseMenuItem("New Folder…");
+      await app.waitFor("id:file-prompt-dialog");
+      await app.type("id:file-prompt-input", "empty-dir");
+      await app.press("id:file-prompt-confirm-btn");
+      await app.waitFor("text:empty-dir");
+      await app.waitUntil(() => !app.shows("id:file-prompt-dialog"), { timeout: 3000 });
+
+      // Open target.ts, then rename it via sidebar row (must clear input & migrate tab)
+      await app.press("text:target.ts");
+      await app.waitFor("id:tab-select-target.ts");
+      await app.rightClick("id:workspace-tree >> text:target.ts");
+      await app.chooseMenuItem("Rename…");
+      await app.waitFor("id:file-prompt-dialog");
+      await app.waitUntil(() => app.value("id:file-prompt-input") === "target.ts", { timeout: 3000 });
+      await app.clear("id:file-prompt-input");
+      await app.type("id:file-prompt-input", "renamed.ts");
+      await app.press("id:file-prompt-confirm-btn");
+      await app.waitFor("id:tab-select-renamed.ts");
+      await app.waitUntil(() => !app.shows("id:file-prompt-dialog"), { timeout: 3000 });
+      expect(app.shows("id:tab-select-target.ts")).toBe(false);
+
+      // Duplicate `created.ts` via sidebar row
+      await app.rightClick("id:workspace-tree >> text:created.ts");
+      await app.chooseMenuItem("Duplicate");
+      await app.waitFor("id:tab-select-created copy.ts");
+
+      // Move `created copy.ts` to Trash via sidebar row + confirm dialog
+      await app.rightClick("id:workspace-tree >> text:created copy.ts");
+      await app.chooseMenuItem("Move to Trash");
+      await app.waitFor("id:trash-confirm-dialog");
+      await app.press("id:trash-confirm-btn");
+      await app.waitUntil(() => !app.shows("id:trash-confirm-dialog"), { timeout: 3000 });
+      await app.waitUntil(() => !app.shows("id:tab-select-created copy.ts"), { timeout: 3000 });
+      await app.waitUntil(() => !app.shows("text:created copy.ts"), { timeout: 3000 });
+    } finally {
+      await remove();
+    }
+  });
+
+  test("⌘N opens untitled buffers with dirty close guard and ⇧⌘T reopens closed disk tabs", async () => {
+    await withScratch(
+      { "first.ts": "const FIRST = 1;", "second.ts": "const SECOND = 2;" },
+      async ({ app }) => {
+        // Close second/first or open both
+        await app.press("text:second.ts");
+        await app.waitFor("id:tab-select-second.ts");
+
+        // Close active tab (`second.ts`), then reopen via `mod+shift+t`
+        await app.keyboard.press("mod+w");
+        await app.waitUntil(() => !app.shows("id:tab-select-second.ts"), { timeout: 3000 });
+        await app.keyboard.press("mod+shift+t");
+        await app.waitFor("id:tab-select-second.ts");
+        await app.waitUntil(() => showsText(app, "const SECOND = 2;"), { timeout: 3000 });
+
+        // Clean `⌘N` untitled tab closes without confirmation
+        await app.keyboard.press("mod+n");
+        await app.waitFor("id:tab-select-Untitled-1");
+        await app.keyboard.press("mod+w");
+        await app.waitUntil(() => !app.shows("id:tab-select-Untitled-1"), { timeout: 3000 });
+
+        // Dirty `⌘N` untitled tab triggers unsaved changes dialog on `⌘W`
+        await app.keyboard.press("mod+n");
+        await app.waitFor("id:tab-select-Untitled-2");
+        await editTab(app, "DRAFT_NOTE");
+        await app.keyboard.press("mod+w");
+        await app.waitFor("id:unsaved-changes-dialog");
+        await app.press("id:unsaved-discard-btn");
+        await app.waitUntil(() => !app.shows("id:tab-select-Untitled-2"), { timeout: 3000 });
+      },
+    );
+  });
+
+  test("Tab strip context menu closes others/right tabs, exposes path actions, and ⌘L selects full line", async () => {
+    await withScratch(
+      { "one.ts": "ALPHA_LINE" },
+      async ({ app }) => {
+        await app.press("text:two.ts");
+        await app.waitFor("id:tab-select-two.ts");
+        await app.press("text:three.ts");
+        await app.waitFor("id:tab-select-three.ts");
+
+        // Right-click `two.ts` tab -> Close to the Right closes `three.ts`
+        await app.rightClick("id:tab-select-two.ts");
+        await app.chooseMenuItem("Close to the Right");
+        await app.waitUntil(() => !app.shows("id:tab-select-three.ts"), { timeout: 3000 });
+        expect(app.shows("id:tab-select-one.ts")).toBe(true);
+        expect(app.shows("id:tab-select-two.ts")).toBe(true);
+
+        // Reopen `three.ts`, inspect menu actions, then Close Others from `two.ts` keeps only `two.ts`
+        await app.press("text:three.ts");
+        await app.waitFor("id:tab-select-three.ts");
+        await app.rightClick("id:tab-select-two.ts");
+        const labels = app.menu()?.map((m) => m.label) ?? [];
+        expect(labels).toContain("Copy Path");
+        expect(labels).toContain("Copy Relative Path");
+        expect(labels).toContain("Reveal in Finder");
+        await app.chooseMenuItem("Close Others");
+        await app.waitUntil(
+          () => !app.shows("id:tab-select-one.ts") && !app.shows("id:tab-select-three.ts"),
+          { timeout: 3000 },
+        );
+        expect(app.shows("id:tab-select-two.ts")).toBe(true);
+
+        // Focus Editor and select full line via `mod+l`, then Backspace deletes the selected line
+        await app.waitUntil(() => showsText(app, "LINE_TO_SELECT"), { timeout: 3000 });
+        await app.type("id:preview-editor", "X");
+        await app.keyboard.press("mod+l");
+        await app.keyboard.press("backspace");
+        await app.waitUntil(() => !app.texts().some((t) => t.includes("LINE_TO_SELECT")), {
+          timeout: 3000,
+        });
+        expect(showsText(app, "SECOND_LINE")).toBe(true);
+      },
+      (dir) => [
+        `printf 'LINE_TO_SELECT\\nSECOND_LINE\\n' > ${dir}/two.ts`,
+        `printf 'const THREE = 3;\\n' > ${dir}/three.ts`,
+      ],
+    );
+  });
+
+  test("P0-1: delete+create in workspace does not migrate dirty tab onto new file", async () => {
+    await withScratch({ "old.ts": "const OLD = 1;" }, async ({ app, dir, run }) => {
+      await editTab(app, "UNSAVED_DRAFT ");
+      await run(`rm ${dir}/old.ts && printf 'const BRAND_NEW = 2;\\n' > ${dir}/new.ts`);
+      await app.keyboard.press("mod+r");
+      await app.waitUntil(
+        () =>
+          app.shows("id:workspace-tree >> text:new.ts") &&
+          !app.shows("id:workspace-tree >> text:old.ts"),
+        { timeout: 4000 },
+      );
+      await pastOneDiskCheck(app);
+      await app.waitFor("id:file-missing-banner");
+      expect(app.shows("id:tab-select-old.ts")).toBe(true);
+      expect(app.shows("id:tab-select-new.ts")).toBe(false);
+      expect(app.texts().some((t) => t.includes("UNSAVED_DRAFT"))).toBe(true);
+    });
+  });
+
+  test("P0-2: Save Cancel keeps dirty Untitled buffer open on close and Save writes & closes migrated tab", async () => {
+    await withScratch(
+      { "keep.ts": "const KEEP = 1;" },
+      async ({ app }) => {
+        await app.keyboard.press("mod+n");
+        await app.waitFor("id:tab-select-Untitled-1");
+        await editTab(app, "DRAFT_KEEP");
+        await app.keyboard.press("mod+w");
+        await app.waitFor("id:unsaved-changes-dialog");
+        await app.press("id:unsaved-save-btn");
+        await app.waitUntil(() => !app.shows("id:unsaved-changes-dialog"), { timeout: 3000 });
+        expect(app.shows("id:tab-select-Untitled-1")).toBe(true);
+        expect(app.texts().some((t) => t.includes("DRAFT_KEEP"))).toBe(true);
+      },
+      () => [],
+      { savePath: "__CANCEL__" },
+    );
+
+    const { dir, remove } = await makeScratch((d) => [`printf 'const BASE = 1;\\n' > ${d}/base.ts`]);
+    const targetPath = `${dir}/saved-draft.ts`;
+    try {
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: dir, savePath: targetPath } },
+      });
+      await app.waitFor("text:base.ts");
+      await app.keyboard.press("mod+n");
+      await app.waitFor("id:tab-select-Untitled-1");
+      await editTab(app, "SAVED_DRAFT_BODY");
+      await app.keyboard.press("mod+w");
+      await app.waitFor("id:unsaved-changes-dialog");
+      await app.press("id:unsaved-save-btn");
+      await app.waitUntil(() => !app.shows("id:unsaved-changes-dialog"), { timeout: 4000 });
+      await app.waitUntil(
+        () => !app.shows("id:tab-select-Untitled-1") && !app.shows("id:tab-select-saved-draft.ts"),
+        { timeout: 4000 },
+      );
+      await shExec(`grep -q SAVED_DRAFT_BODY ${targetPath}`);
+    } finally {
+      await remove();
+    }
+  });
+
+  test("P0-3: Save All refuses to overwrite externally modified background tab and focuses conflict", async () => {
+    await withScratch(
+      { "bg.ts": "BG_V1", "fg.ts": "FG_V1" },
+      async ({ app, dir, write, run }) => {
+        await editTab(app, "BG_LOCAL ");
+        await app.press("id:workspace-tree >> text:fg.ts");
+        await app.waitFor("id:tab-select-fg.ts");
+        await app.waitUntil(() => app.texts().some((t) => t.includes("FG_V1")), { timeout: 4000 });
+        await editTab(app, "FG_LOCAL ");
+
+        // Modify bg.ts externally while fg.ts is active (bg.ts has not been polled yet).
+        await write("bg.ts", "BG_EXTERNAL_V2");
+        await app.keyboard.press("mod+alt+s");
+
+        await app.waitFor("id:disk-conflict-banner");
+        await run(`grep -q BG_EXTERNAL_V2 ${dir}/bg.ts`);
+        await run(`! grep -q BG_LOCAL ${dir}/bg.ts`);
+        await run(`grep -q FG_LOCAL ${dir}/fg.ts`);
+      },
+    );
+  });
+
+  test("P0-4: Save As onto clean open tab avoids duplicates and refuses dirty open target", async () => {
+    const cleanScratch = await makeScratch((d) => [
+      `printf 'SRC_OLD\\n' > ${d}/src.ts`,
+      `printf 'TARGET_CLEAN\\n' > ${d}/target.ts`,
+    ]);
+    try {
+      const targetPath = `${cleanScratch.dir}/target.ts`;
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: cleanScratch.dir, savePath: targetPath } },
+      });
+      await app.waitFor("text:target.ts");
+      await app.press("id:workspace-tree >> text:target.ts");
+      await app.waitFor("id:tab-select-target.ts");
+      await app.press("id:workspace-tree >> text:src.ts");
+      await app.waitFor("id:tab-select-src.ts");
+      await app.waitUntil(() => app.texts().some((t) => t.includes("SRC_OLD")), { timeout: 4000 });
+      await editTab(app, "NEW_BODY ");
+
+      await app.keyboard.press("mod+shift+s");
+      await app.waitUntil(() => !app.shows("id:tab-select-src.ts"), { timeout: 4000 });
+      expect(app.count("id:tab-select-target.ts")).toBe(1);
+      expect(app.shows("id:save-error-banner")).toBe(false);
+      await app.waitUntil(() => !showsText(app, "•"), { timeout: 4000 });
+      await shExec(`grep -q NEW_BODY ${targetPath}`);
+    } finally {
+      await cleanScratch.remove();
+    }
+
+    const dirtyScratch = await makeScratch((d) => [
+      `printf 'SRC_OLD\\n' > ${d}/src.ts`,
+      `printf 'TARGET_INIT\\n' > ${d}/target.ts`,
+    ]);
+    try {
+      const targetPath = `${dirtyScratch.dir}/target.ts`;
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: dirtyScratch.dir, savePath: targetPath } },
+      });
+      await app.waitFor("text:target.ts");
+      await app.press("id:workspace-tree >> text:target.ts");
+      await app.waitFor("id:tab-select-target.ts");
+      await app.waitUntil(() => app.texts().some((t) => t.includes("TARGET_INIT")), { timeout: 4000 });
+      await editTab(app, "TARGET_UNSAVED ");
+
+      await app.press("id:workspace-tree >> text:src.ts");
+      await app.waitFor("id:tab-select-src.ts");
+      await app.waitUntil(() => app.texts().some((t) => t.includes("SRC_OLD")), { timeout: 4000 });
+      await editTab(app, "SRC_EDIT ");
+
+      await app.keyboard.press("mod+shift+s");
+      await app.waitFor("id:save-error-banner");
+      expect(app.shows("id:tab-select-src.ts")).toBe(true);
+      expect(app.count("id:tab-select-target.ts")).toBe(1);
+      await shExec(`grep -q TARGET_INIT ${targetPath} && ! grep -q SRC_EDIT ${targetPath}`);
+    } finally {
+      await dirtyScratch.remove();
+    }
+  });
+
+  test("clicking outside floating modals (CommandPalette, FileNamePromptDialog, UnsavedChangesDialog) dismisses them cleanly", async () => {
+    const homeApp = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    await homeApp.waitFor("text:Open Folder…");
+    await homeApp.keyboard.press("mod+p");
+    await homeApp.waitFor("id:command-palette");
+    await homeApp.press("id:command-palette-backdrop");
+    await homeApp.waitUntil(() => !homeApp.shows("id:command-palette"), { timeout: 3000 });
+    expect(homeApp.shows("id:command-palette")).toBe(false);
+
+    await withScratch({ "target.ts": "const BASE = 1;" }, async ({ app }) => {
+      await app.rightClick("id:workspace-tree >> text:target.ts");
+      await app.chooseMenuItem("New File…");
+      await app.waitFor("id:file-prompt-dialog");
+      await app.press("id:file-prompt-dialog-backdrop");
+      await app.waitUntil(() => !app.shows("id:file-prompt-dialog"), { timeout: 3000 });
+      expect(app.shows("id:file-prompt-dialog")).toBe(false);
+
+      await editTab(app, "DIRTY_KEEP ");
+      await app.keyboard.press("mod+w");
+      await app.waitFor("id:unsaved-changes-dialog");
+      await app.press("id:unsaved-changes-dialog-backdrop");
+      await app.waitUntil(() => !app.shows("id:unsaved-changes-dialog"), { timeout: 3000 });
+      expect(app.shows("id:unsaved-changes-dialog")).toBe(false);
+      expect(app.shows("id:tab-select-target.ts")).toBe(true);
+    });
   });
 });

@@ -329,19 +329,56 @@ impl Shared {
         self.changed();
     }
 
-    fn start(self: &Arc<Self>, spec: &pty::ShellSpec) -> std::io::Result<()> {
+    /// Reserves a new shell generation and pre-opens the input queue so keys
+    /// arriving while `pty::spawn` runs on a worker thread are buffered in order.
+    fn prepare_start(&self) -> (u16, u16, u64, mpsc::Receiver<Vec<u8>>) {
         self.stop();
-        let mut core = self.core.lock().unwrap();
-        let child = pty::spawn(&pty::ShellSpec { rows: core.rows, cols: core.cols, ..*spec }).inspect_err(|e| {
-            log::line(|| format!("#{} start {} in {} failed: {e}", self.id, spec.shell, spec.cwd));
-        })?;
-        log::line(|| format!("#{} start {} in {} pid {} at {}x{}", self.id, spec.shell, spec.cwd, child.pid, core.rows, core.cols));
-        core.generation += 1;
-        let generation = core.generation;
-        core.run = Some(Run { child });
+        let (rows, cols, generation) = {
+            let mut core = self.core.lock().unwrap();
+            core.generation += 1;
+            (core.rows, core.cols, core.generation)
+        };
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         *self.input.lock().unwrap() = Some(tx);
         self.used.store(false, Ordering::Relaxed);
+        (rows, cols, generation, rx)
+    }
+
+    /// Runs `pty::spawn` without holding `core`, then attaches the child if
+    /// `generation` is still current (reaping immediately if `stop`/`close` intervened).
+    fn spawn_prepared(
+        self: &Arc<Self>,
+        spec: &pty::ShellSpec,
+        rows: u16,
+        cols: u16,
+        generation: u64,
+        rx: mpsc::Receiver<Vec<u8>>,
+    ) -> std::io::Result<()> {
+        let child = match pty::spawn(&pty::ShellSpec { rows, cols, ..*spec }) {
+            Ok(child) => child,
+            Err(e) => {
+                log::line(|| format!("#{} start {} in {} failed: {e}", self.id, spec.shell, spec.cwd));
+                let core = self.core.lock().unwrap();
+                if core.generation == generation {
+                    *self.input.lock().unwrap() = None;
+                }
+                return Err(e);
+            }
+        };
+        let mut core = self.core.lock().unwrap();
+        if core.generation != generation {
+            drop(core);
+            pty::close(child.fd);
+            pty::hang_up(child.pid);
+            pty::wait(child.pid);
+            return Ok(());
+        }
+        if (core.rows, core.cols) != (rows, cols) {
+            pty::set_size(child.fd, core.rows, core.cols);
+        }
+        let (cur_rows, cur_cols) = (core.rows, core.cols);
+        log::line(|| format!("#{} start {} in {} pid {} at {}x{}", self.id, spec.shell, spec.cwd, child.pid, cur_rows, cur_cols));
+        core.run = Some(Run { child });
         drop(core);
         let wfd = pty::dup(child.fd);
         std::thread::Builder::new()
@@ -357,6 +394,11 @@ impl Shared {
             .name("aed-pty-reader".into())
             .spawn(move || shared.read_shell(child, generation))?;
         Ok(())
+    }
+
+    fn start(self: &Arc<Self>, spec: &pty::ShellSpec) -> std::io::Result<()> {
+        let (rows, cols, generation, rx) = self.prepare_start();
+        self.spawn_prepared(spec, rows, cols, generation, rx)
     }
 
     /// The reader thread: the shell's output into the terminal until it ends.
@@ -392,14 +434,14 @@ impl Shared {
         }
     }
 
-    /// Hangs up the running shell; its reader ends without an exit event.
+    /// Hangs up the running shell (or cancels an in-flight start); its reader ends without an exit event.
     fn stop(&self) {
         let mut core = self.core.lock().unwrap();
         core.generation += 1;
         if let Some(run) = core.run.take() {
             pty::hang_up(run.child.pid);
-            *self.input.lock().unwrap() = None;
         }
+        *self.input.lock().unwrap() = None;
     }
 
     /// Blocks until there is something to tell TSX.
@@ -541,7 +583,7 @@ impl TerminalSession {
         self.shared.used.load(Ordering::Relaxed)
     }
 
-    /// Starts a shell (hanging up one that runs) at the terminal's size.
+    /// Starts a shell synchronously (hanging up one that runs) at the terminal's size.
     pub fn start(&self, options: ShellOptions) -> Result<(), String> {
         let spec = pty::ShellSpec {
             shell: &options.shell,
@@ -552,6 +594,28 @@ impl TerminalSession {
             cols: 0,
         };
         self.shared.start(&spec).map_err(|e| format!("{}: {e}", options.shell))
+    }
+
+    /// Reserves the session input queue immediately on the engine thread, then runs
+    /// `forkpty` + `execve` on a blocking worker thread so UI interactions never stall.
+    pub async fn start_async(this: Instance<Self>, options: ShellOptions) -> Result<(), String> {
+        let (shared, prep) = this.with(|s| (s.shared.clone(), s.shared.prepare_start()));
+        let (rows, cols, generation, rx) = prep;
+        blocking(move || {
+            let spec = pty::ShellSpec {
+                shell: &options.shell,
+                cwd: &options.cwd,
+                term_program: &options.term_program,
+                resources_dir: &options.resources_dir,
+                rows: 0,
+                cols: 0,
+            };
+            shared
+                .spawn_prepared(&spec, rows, cols, generation, rx)
+                .map_err(|e| format!("{}: {e}", options.shell))
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// Hangs up the shell; it ends without an `exit` event.

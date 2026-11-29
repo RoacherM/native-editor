@@ -10,13 +10,13 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
-nsh-core = "0.4.0"
+nsh-core = "0.6.1"
 serde_json = "1"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.4.0", default-features = false }
+nsh-platform-macos = { version = "0.6.1", default-features = false }
 libc = "0.2"
 objc2 = "0.6"
 objc2-foundation = "0.3"

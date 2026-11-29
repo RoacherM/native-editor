@@ -2,7 +2,9 @@ import { describe, expect, test } from "nsh/test";
 import {
   buildEditorThemeStyles,
   buildThemeTokens,
+  computeInitialSyntaxDecorations,
   computeSyntaxDecorations,
+  decodeCachedNativeSyntax,
   decodeNativeSyntaxQuads,
   DEFAULT_THEME_ID,
   EDITOR_THEMES,
@@ -317,5 +319,33 @@ describe("L0.4 2400-line bounded syntax cache, inline style emission & zero-allo
     // Without a mounted Core surface, highlightSyntaxAsync degrades gracefully to sync decorations.
     const fallback = await highlightSyntaxAsync("def run():\n    return True\n", "python", paper);
     expect(fallback.length).toBeGreaterThanOrEqual(3);
+  });
+
+  test("computeInitialSyntaxDecorations bounds cold sync scan to leading 160 lines while preserving fallback-only formats and warm cache recolor", async () => {
+    const tokyo = getThemeById("tokyo-night");
+    const carbon = getThemeById("industrial-carbon");
+    const bigTs = Array.from(
+      { length: 2400 },
+      (_, i) => `export const row${i}: number = ${i}; // note ${i}`,
+    ).join("\n");
+
+    const init = computeInitialSyntaxDecorations(bigTs, "typescript", tokyo, "/repo/cold.ts\0tokyo-night");
+    expect(init.length).toBeGreaterThan(200);
+    expect(init.every((d) => d.range.start.line < 160)).toBe(true);
+
+    // Full 2400-line computeSyntaxDecorations contract remains intact.
+    const full = computeSyntaxDecorations(bigTs, "typescript", tokyo, "/repo/cold.ts\0tokyo-night");
+    expect(full.some((d) => d.range.start.line >= 1800)).toBe(true);
+
+    // Fallback-only languages (e.g. srt) still decorate past line 160 synchronously.
+    const bigSrt = Array.from(
+      { length: 70 },
+      (_, i) => `${i + 1}\n00:00:${String(i % 60).padStart(2, "0")},000 --> 00:00:${String(i % 60).padStart(2, "0")},500\nLine ${i}\n`,
+    ).join("\n");
+    const srtInit = computeInitialSyntaxDecorations(bigSrt, "srt", carbon, "/repo/subs.srt\0industrial-carbon");
+    expect(srtInit.some((d) => d.range.start.line >= 200)).toBe(true);
+
+    // Cold cache lookup returns null before TextMate quads are populated.
+    expect(decodeCachedNativeSyntax(bigTs, "typescript", carbon, "/repo/cold.ts\0industrial-carbon")).toBeNull();
   });
 });

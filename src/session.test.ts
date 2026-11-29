@@ -19,7 +19,7 @@ import {
   type WindowMode,
   windowTitle,
 } from "./session";
-import type { LoadedFile } from "./workspace";
+import { DiskConflictError, type LoadedFile } from "./workspace";
 
 interface SessionSim {
   root: string;
@@ -175,12 +175,9 @@ describe("window session state machine (src/session.ts)", () => {
     expect(runs).toBe(3); // no stale rerun left over
   });
 
-  test("the window title carries the edited mark scripts/finder_bridge.m reads", () => {
+  test("the window title marks unsaved edits and runApprovedQuit re-arms when exit does not run", async () => {
     expect(windowTitle(false)).toBe("Aed");
     expect(windowTitle(true)).toBe("Aed — Edited");
-  });
-
-  test("a quit the host does not carry out arms the guard again", async () => {
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     const refused: boolean[] = [];
     runApprovedQuit(
@@ -257,5 +254,22 @@ describe("tab saving rules (src/saving.ts)", () => {
     );
     expect(settled.mode).toBe("diff");
     expect(settled.dirty).toBe(false);
+  });
+
+  test("P0-3: saveInStore maps DiskConflictError to diskChanged=true without setting saveError", async () => {
+    const files = new Map<string, LoadedFile>();
+    const store = {
+      get: (p: string) => files.get(p),
+      set: (p: string, f: LoadedFile) => void files.set(p, f),
+    };
+    const dirty = { ...textCopy("/w/conflict.txt", "mine"), savedText: "orig", dirty: true };
+    files.set("/w/conflict.txt", dirty);
+    const outcome = await saveInStore(store, "/w/conflict.txt", async () => {
+      throw new DiskConflictError();
+    });
+    expect(outcome).toBe("failed");
+    expect(files.get("/w/conflict.txt")?.diskChanged).toBe(true);
+    expect(files.get("/w/conflict.txt")?.saveError).toBeNull();
+    expect(files.get("/w/conflict.txt")?.dirty).toBe(true);
   });
 });

@@ -517,6 +517,11 @@ function baseName(filePath: string): string {
   return name.length > 0 ? name.toLowerCase() : filePath.toLowerCase();
 }
 
+/** Whether the editor has a named language for this extension (`ts`, `rs`), as opposed to falling back to the raw extension. */
+export function isKnownCodeExtension(ext: string): boolean {
+  return ext in LANGUAGE_BY_EXTENSION;
+}
+
 /** Concise monochrome badge glyph for a path; extensionless names like `ts` or `pdf` get `≡`. */
 export function badgeForPath(filePath: string): string {
   const ext = extensionOf(filePath);
@@ -593,15 +598,33 @@ function makeColumn(index: number, title: string): DataTableColumn {
   };
 }
 
-/** A cell that reads as a number becomes one; everything else stays text. */
+/** First non-ASCII-whitespace char code, or `-1` when blank. */
+function firstNonSpaceCode(text: string): number {
+  let i = 0;
+  while (i < text.length) {
+    const ch = text.charCodeAt(i);
+    if (ch > 32) return ch;
+    i += 1;
+  }
+  return -1;
+}
+
+/** Fast CSV/TSV cell parser avoiding `.trim()` and regex on clearly non-numeric cells. */
+function parseDelimitedCell(text: string): string | number {
+  if (text.length === 0) return text;
+  const head = firstNonSpaceCode(text);
+  if (head < 0 || (head <= 127 && head !== 45 && (head < 48 || head > 57))) return text;
+  const trimmed = text.trim();
+  return NUMERIC_PATTERN.test(trimmed) ? Number(trimmed) : text;
+}
+
+/** One JSON/structured cell that reads as a number becomes one; everything else stays text. */
 function toCellValue(value: unknown): string | number {
   if (typeof value === "number") return value;
   if (typeof value === "boolean") return value ? "true" : "false";
   if (value === null || value === undefined) return "";
   if (typeof value === "object") return JSON.stringify(value) ?? "";
-  const text = String(value);
-  const trimmed = text.trim();
-  return NUMERIC_PATTERN.test(trimmed) ? Number(trimmed) : text;
+  return parseDelimitedCell(String(value));
 }
 
 /** A quoted cell's text from just after its opening quote (`""` is one `"`), scanned in plain slices. */
@@ -611,8 +634,9 @@ function readQuotedCell(text: string, start: number): { value: string; end: numb
   while (i < text.length) {
     const q = text.indexOf('"', i);
     if (q < 0) return { value: value + text.slice(i), end: text.length };
-    value += text.slice(i, q);
-    if (text[q + 1] !== '"') return { value, end: q + 1 };
+    const chunk = text.slice(i, q);
+    value = value.length === 0 ? chunk : value + chunk;
+    if (text.charCodeAt(q + 1) !== 34) return { value, end: q + 1 };
     value += '"';
     i = q + 2;
   }
@@ -639,15 +663,31 @@ function nextPlainStop(body: string, pos: number, delimiter: string, cur: Delimi
   return stop;
 }
 
-/**
- * Split CSV or TSV text into records of cells. A double-quoted cell may hold the
- * delimiter, line breaks and `""` escapes; plain runs scan via `indexOf` slices.
- */
-export function parseDelimitedRecords(text: string, delimiter: string): string[][] {
-  if (!text) return [];
-  if (!text.includes('"')) return splitLines(text).map((line) => line.split(delimiter));
+function appendChunk(cell: string, chunk: string): string {
+  return cell.length === 0 ? chunk : cell + chunk;
+}
+
+function normalizeDelimitedBody(text: string): string {
   const lf = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
-  const body = lf.endsWith("\n") ? lf : `${lf}\n`;
+  return lf.endsWith("\n") ? lf : `${lf}\n`;
+}
+
+function tryReadUnquotedLine(
+  body: string,
+  pos: number,
+  delimiter: string,
+  cur: DelimitedCursor,
+  records: string[][],
+): number {
+  cur.nextNl = advancePos(body, "\n", pos, cur.nextNl);
+  cur.nextQuote = advancePos(body, '"', pos, cur.nextQuote);
+  if (cur.nextQuote >= 0 && cur.nextQuote <= cur.nextNl) return -1;
+  records.push(body.slice(pos, cur.nextNl).split(delimiter));
+  return cur.nextNl + 1;
+}
+
+function parseQuotedDelimitedBody(body: string, delimiter: string): string[][] {
+  const delimCode = delimiter.charCodeAt(0);
   const cur: DelimitedCursor = {
     nextDelim: body.indexOf(delimiter, 0),
     nextNl: body.indexOf("\n", 0),
@@ -656,30 +696,58 @@ export function parseDelimitedRecords(text: string, delimiter: string): string[]
   const records: string[][] = [];
   let record: string[] = [];
   let cell = "";
+  let atLineStart = true;
   let i = 0;
   while (i < body.length) {
-    const ch = body[i];
-    if (ch === '"') {
+    if (atLineStart) {
+      const nextPos = tryReadUnquotedLine(body, i, delimiter, cur, records);
+      if (nextPos >= 0) {
+        i = nextPos;
+        continue;
+      }
+      atLineStart = false;
+    }
+    const ch = body.charCodeAt(i);
+    if (ch === 34) {
       const quoted = readQuotedCell(body, i + 1);
-      cell += quoted.value;
+      cell = appendChunk(cell, quoted.value);
       i = quoted.end;
-    } else if (ch === delimiter) {
+    } else if (ch === delimCode) {
       record.push(cell);
       cell = "";
       i += 1;
-    } else if (ch === "\n") {
+    } else if (ch === 10) {
       record.push(cell);
       records.push(record);
       record = [];
       cell = "";
+      atLineStart = true;
       i += 1;
     } else {
       const stop = nextPlainStop(body, i, delimiter, cur);
-      cell += body.slice(i, stop);
+      cell = appendChunk(cell, body.slice(i, stop));
       i = stop;
     }
   }
   return records;
+}
+
+function mapDelimitedRow(record: readonly string[]): (string | number)[] {
+  const out: (string | number)[] = [];
+  for (let i = 0; i < record.length; i += 1) {
+    out.push(parseDelimitedCell(record[i]));
+  }
+  return out;
+}
+
+/**
+ * Split CSV or TSV text into records of cells. A double-quoted cell may hold the
+ * delimiter, line breaks and `""` escapes; unquoted lines split directly and plain runs slice via `indexOf`.
+ */
+export function parseDelimitedRecords(text: string, delimiter: string): string[][] {
+  if (!text) return [];
+  if (!text.includes('"')) return splitLines(text).map((line) => line.split(delimiter));
+  return parseQuotedDelimitedBody(normalizeDelimitedBody(text), delimiter);
 }
 
 /** Parse CSV or TSV text: the first record is the header, the rest are rows. */
@@ -688,7 +756,10 @@ function parseDelimited(text: string, delimiter: string, partial = false): Table
   const records = parseDelimitedRecords(src, delimiter);
   if (records.length === 0) return { columns: [], rows: [], invalidLines: [] };
   const columns = records[0].map((title, index) => makeColumn(index, title.trim()));
-  const rows = records.slice(1).map((record) => record.map(toCellValue));
+  const rows: (string | number)[][] = [];
+  for (let r = 1; r < records.length; r += 1) {
+    rows.push(mapDelimitedRow(records[r]));
+  }
   return { columns, rows, invalidLines: [] };
 }
 

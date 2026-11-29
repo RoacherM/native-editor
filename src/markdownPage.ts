@@ -273,6 +273,10 @@ export function buildPreviewThemeCss(
   return `
 :root { color-scheme: ${theme.appearance}; }
 html, body { margin: 0; padding: 0; background: ${ui.background}; }
+::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+::-webkit-scrollbar-thumb { background-color: ${ui.mutedForeground}4d; border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: ${ui.mutedForeground}8c; }
+::-webkit-scrollbar-corner { background: transparent; }
 body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   font-size: ${proseFontSize}px;

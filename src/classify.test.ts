@@ -264,6 +264,21 @@ describe("fast CSV/TSV & streaming JSONL/NDJSON parsers", () => {
     const table = parseTableData(csv, "items.csv");
     expect(table.rows[0]).toEqual([1, 'Alpha, "One"', "plain_run_value_12345", 42.5]);
     expect(table.rows[1]).toEqual([2, "Multi\nLine", "second_plain_value", "007"]);
+
+    const mixedCsv = [
+      "label,num,empty",
+      "plain, -12.5 ,",
+      '"quoted, row",007,""',
+      "next_plain,42,ok",
+      "blank_num,   ,tail",
+    ].join("\r\n");
+    const mixedTable = parseTableData(mixedCsv, "mixed.csv");
+    expect(mixedTable.rows).toEqual([
+      ["plain", -12.5, ""],
+      ["quoted, row", "007", ""],
+      ["next_plain", 42, "ok"],
+      ["blank_num", "   ", "tail"],
+    ]);
   });
 
   test("parseJsonl streams heterogeneous schemas, supports .ndjson, and drops unterminated trailing line when partial", () => {

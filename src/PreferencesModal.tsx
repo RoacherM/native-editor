@@ -1,20 +1,11 @@
 import * as path from "path";
+import { listInstalledFonts } from "aed/native";
 import { computed, effect, signal, Text, View, type Accessor, type JSX, type Signal } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Combobox, type SelectItem } from "nsh/base";
+import { Icon } from "./icons";
 import { unsavedQuestion, type UnsavedGuard as PendingUnsavedGuard } from "./session";
-import type { ShellProfile } from "./TerminalPane";
 import { EDITOR_THEMES, type EditorTheme } from "./themes";
 import { ModalShell, SurfaceButton } from "./ui";
-
-export const FONT_FAMILY_PRESETS = [
-  "JetBrainsMono Nerd Font Mono",
-  "SF Mono",
-  "Menlo",
-  "Monaco",
-  "Fira Code",
-  "Cascadia Code",
-  "Courier New",
-] as const;
 
 function ThemeSwatchRow(props: {
   activeThemeId: Accessor<string>;
@@ -55,80 +46,41 @@ function ThemeSwatchRow(props: {
   );
 }
 
-function FontPresetList(props: {
-  fontFamily: Accessor<string>;
-  onSelect: (family: string) => void;
-}): JSX.Element {
-  return (
-    <View class="flex-row flex-wrap gap-2 pt-1">
-      <Each of={FONT_FAMILY_PRESETS} key={(f) => f}>
-        {(preset) => {
-          const active = () => props.fontFamily() === preset();
-          return (
-            <SurfaceButton
-              size="sm"
-              variant={active() ? "primary" : "secondary"}
-              selected={active()}
-              testID={`font-preset-${preset().split(/\s+/)[0]}`}
-              onPress={() => props.onSelect(preset())}
-            >
-              <Text
-                style={{ fontFamily: preset() }}
-                class={`text-[11px] ${active() ? "font-medium text-primary-foreground" : "text-foreground"}`}
-              >
-                {preset()}
-              </Text>
-            </SurfaceButton>
-          );
-        }}
-      </Each>
-    </View>
-  );
-}
-
-function ShellPresetList(props: {
-  defaultShell: Accessor<string>;
-  shells: Accessor<ShellProfile[]>;
-  onSelect: (shellPath: string) => void;
-}): JSX.Element {
-  return (
-    <View class="flex-row flex-wrap gap-2">
-      <Each of={props.shells()} key={(s) => s.path}>
-        {(sh) => {
-          const active = () => props.defaultShell() === sh().path;
-          return (
-            <SurfaceButton
-              size="sm"
-              mono
-              variant={active() ? "primary" : "secondary"}
-              selected={active()}
-              label={`${sh().name} (${sh().path})`}
-              testID={`shell-preset-${sh().name}`}
-              onPress={() => props.onSelect(sh().path)}
-            />
-          );
-        }}
-      </Each>
-    </View>
-  );
-}
-
 export interface PreferencesModalProps {
   open: Signal<boolean>;
   fontFamily: Signal<string>;
   fontSize: Signal<number>;
   themeId: Accessor<string>;
   theme: Accessor<EditorTheme>;
-  defaultShell: Signal<string>;
-  shells: Accessor<ShellProfile[]>;
   onSetTheme: (id: string) => void;
   onSetFamily: (family: string) => void;
   onAdjustSize: (delta: number) => void;
-  onSetShell: (shellPath: string) => void;
   onReset: () => void;
 }
 
 export function PreferencesModal(props: PreferencesModalProps): JSX.Element {
+  const installedFontFamilies = signal<string[]>([]);
+  const comboOpen = signal(false);
+  let fontsLoaded = false;
+  effect(() => {
+    if (!props.open()) {
+      comboOpen.set(false);
+      return;
+    }
+    if (!fontsLoaded) {
+      fontsLoaded = true;
+      installedFontFamilies.set(listInstalledFonts());
+    }
+  });
+  const fontItems = computed<SelectItem[]>(() => {
+    const families = [...installedFontFamilies()];
+    const selectedFamily = props.fontFamily();
+    if (selectedFamily && !families.some((family) => family.toLowerCase() === selectedFamily.toLowerCase())) {
+      families.push(selectedFamily);
+    }
+    return families.map((family) => ({ value: family, title: family }));
+  });
+
   return (
     <ModalShell
       open={props.open}
@@ -136,80 +88,104 @@ export function PreferencesModal(props: PreferencesModalProps): JSX.Element {
       testID="font-settings-dialog"
       closeTestID="font-dialog-close"
       closeAccessibilityLabel="Close preferences"
+      widthClass="w-[700px]"
+      topOffsetClass="mt-12"
     >
-      <View class="gap-2">
+      <View class="gap-1.5">
         <Text class="text-xs text-muted-foreground">Color theme</Text>
         <ThemeSwatchRow activeThemeId={props.themeId} onSelectTheme={props.onSetTheme} />
       </View>
 
-      <View class="gap-2">
-        <Text class="text-xs text-muted-foreground">Font family</Text>
-        <Input
-          testID="font-family-input"
-          value={props.fontFamily()}
-          onChange={({ value }) => props.onSetFamily(value)}
-          placeholder="Font family"
-          style={{
-            height: 28,
-            fontFamily: props.fontFamily() || undefined,
-            backgroundColor: props.theme().ui.background,
-            color: props.theme().ui.foreground,
-          }}
-          class="w-full h-7 px-3 text-xs font-mono rounded border-none"
-        />
-        <FontPresetList fontFamily={props.fontFamily} onSelect={props.onSetFamily} />
-      </View>
+      <View class="flex-row items-end gap-4">
+        <View class="flex-1 min-w-0 gap-1.5">
+          <Text class="text-xs text-muted-foreground">Font family</Text>
+          <Combobox
+            testID="font-family-combobox"
+            inputTestID="font-family-input"
+            accessibilityLabel="Font family"
+            items={fontItems()}
+            open={comboOpen()}
+            onOpenChange={({ open }) => comboOpen.set(open)}
+            value={[props.fontFamily()]}
+            onChange={({ value }) => {
+              if (value[0]) props.onSetFamily(value[0]);
+            }}
+            placeholder="Font family"
+            class="w-full h-7 rounded border border-border flex-row items-center overflow-hidden"
+            style={{ backgroundColor: props.theme().ui.background }}
+            inputStyle={{
+              fontFamily: props.fontFamily() || undefined,
+              color: props.theme().ui.foreground,
+            }}
+            inputClass="flex-1 min-w-0 h-7 px-3 text-xs font-mono bg-transparent border-none"
+            triggerButton={
+              <View class="h-7 px-2 flex-row items-center justify-center shrink-0">
+                <Icon name="chevron-down" size={12} tint={() => props.theme().ui.mutedForeground} />
+              </View>
+            }
+            popupStartingClass="opacity-0 scale-95"
+            popupClass="rounded-lg border border-border shadow-2xl p-1 transition-all duration-150 ease-out motion-reduce:transition-none"
+            popupStyle={{ backgroundColor: props.theme().ui.card }}
+            listClass="max-h-60"
+            itemClass="group rounded"
+            renderItem={(item) => (
+              <View
+                testID={`font-family-option-${item.value}`}
+                class="flex-row items-center justify-between gap-3 px-2 py-1.5 rounded group-focus:bg-foreground/10"
+              >
+                <Text class="text-xs font-mono text-foreground truncate">
+                  {item.title}
+                </Text>
+                <View class="opacity-0 group-selected:opacity-100 shrink-0">
+                  <Icon name="check" size={12} tint={() => props.theme().ui.accent} />
+                </View>
+              </View>
+            )}
+          />
+        </View>
 
-      <View class="flex-row items-center justify-between pt-1">
-        <Text class="text-xs text-muted-foreground">Font size</Text>
-        <View class="flex-row items-center gap-2">
-          <SurfaceButton
-            size="sm"
-            variant="secondary"
-            mono
-            label="-"
-            testID="font-size-dec"
-            accessibilityLabel="Decrease font size"
-            onPress={() => props.onAdjustSize(-1)}
-            class="w-6 px-0"
-          />
-          <Text
-            testID="font-size-value"
-            class="w-12 text-center text-xs font-mono tabular-nums text-foreground"
-          >
-            {`${props.fontSize()}px`}
-          </Text>
-          <SurfaceButton
-            size="sm"
-            variant="secondary"
-            mono
-            label="+"
-            testID="font-size-inc"
-            accessibilityLabel="Increase font size"
-            onPress={() => props.onAdjustSize(1)}
-            class="w-6 px-0"
-          />
-          <SurfaceButton
-            size="sm"
-            variant="secondary"
-            label="Reset"
-            testID="font-reset-btn"
-            onPress={props.onReset}
-            class="ml-1"
-          />
+        <View class="shrink-0 gap-1.5">
+          <Text class="text-xs text-muted-foreground">Font size</Text>
+          <View class="h-7 flex-row items-center gap-2">
+            <SurfaceButton
+              size="sm"
+              variant="secondary"
+              mono
+              label="-"
+              testID="font-size-dec"
+              accessibilityLabel="Decrease font size"
+              onPress={() => props.onAdjustSize(-1)}
+              class="w-6 px-0"
+            />
+            <Text
+              testID="font-size-value"
+              class="w-12 text-center text-xs font-mono tabular-nums text-foreground"
+            >
+              {`${props.fontSize()}px`}
+            </Text>
+            <SurfaceButton
+              size="sm"
+              variant="secondary"
+              mono
+              label="+"
+              testID="font-size-inc"
+              accessibilityLabel="Increase font size"
+              onPress={() => props.onAdjustSize(1)}
+              class="w-6 px-0"
+            />
+            <SurfaceButton
+              size="sm"
+              variant="secondary"
+              label="Reset"
+              testID="font-reset-btn"
+              onPress={props.onReset}
+              class="ml-1"
+            />
+          </View>
         </View>
       </View>
 
-      <View class="gap-2 pt-1">
-        <Text class="text-xs text-muted-foreground">Terminal shell</Text>
-        <ShellPresetList
-          defaultShell={props.defaultShell}
-          shells={props.shells}
-          onSelect={props.onSetShell}
-        />
-      </View>
-
-      <View class="p-3 rounded bg-background">
+      <View class="px-3 py-2.5 rounded bg-background">
         <Text
           style={{
             fontFamily: props.fontFamily() || undefined,
@@ -233,6 +209,7 @@ export interface UnsavedChangesDialogProps {
   pending: Signal<PendingUnsavedGuard | null>;
   onSaveAndProceed: (guard: PendingUnsavedGuard) => void;
   onDiscardAndProceed: (guard: PendingUnsavedGuard) => void;
+  onCancelGuard?: () => void;
 }
 
 export function UnsavedChangesDialog(props: UnsavedChangesDialogProps): JSX.Element {
@@ -242,17 +219,18 @@ export function UnsavedChangesDialog(props: UnsavedChangesDialogProps): JSX.Elem
     const cur = props.pending();
     if (cur) lastQuestion.set(formatGuardQuestion(cur));
   });
+  const cancelGuard = () => (props.onCancelGuard ? props.onCancelGuard() : props.pending.set(null));
 
   return (
     <ModalShell
       open={isOpen}
       onOpenChange={(next) => {
-        if (!next) props.pending.set(null);
+        if (!next) cancelGuard();
       }}
       title="Unsaved changes"
       testID="unsaved-changes-dialog"
       widthClass="w-[400px]"
-      topOffsetClass="pt-24"
+      topOffsetClass="mt-24"
     >
       <Text class="text-xs text-muted-foreground">{lastQuestion()}</Text>
       <View class="flex-row items-center justify-end gap-2 pt-1">
@@ -260,7 +238,7 @@ export function UnsavedChangesDialog(props: UnsavedChangesDialogProps): JSX.Elem
           variant="secondary"
           label="Cancel"
           testID="unsaved-cancel-btn"
-          onPress={() => props.pending.set(null)}
+          onPress={cancelGuard}
         />
         <SurfaceButton
           variant="secondary"

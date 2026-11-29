@@ -2,14 +2,17 @@ import { mount, signal, Text, token, View, type JSX } from "nsh";
 import { describe, expect, test } from "nsh/test";
 import { badgeForPath } from "./classify";
 import * as iconsMod from "./icons";
-import { FileBadge, Icon, opticalStrokeWidth } from "./icons";
+import { FileBadge, fileIconForPath, Icon, ICON_ASSETS } from "./icons";
 import { EDITOR_THEMES, getThemeById, syncThemeTokens } from "./themes";
 import * as uiMod from "./ui";
 import {
+  ActionTile,
   createZoom,
   disambiguateTabParents,
   formatShortcut,
   IconButton,
+  IconToggle,
+  IconToolbar,
   Keycap,
   ModalShell,
   NoticeBanner,
@@ -28,13 +31,17 @@ interface DemoTab {
 }
 
 describe("L2 Industrial UI & Icon pure unit contracts", () => {
-  test("opticalStrokeWidth maintains constant 1.35pt screen stroke across 10pt–20pt and dead assets are removed", () => {
-    for (const size of [10, 12, 14, 16, 20]) {
-      const lineW = opticalStrokeWidth(size, 1.35);
-      expect(Math.abs(lineW * (size / 20) - 1.35)).toBeLessThan(1e-9);
+  test("every IconName is a vendored Lucide SVG asset drawn by <Image>, with no hand-drawn Canvas glyphs left", () => {
+    const names = Object.keys(ICON_ASSETS);
+    expect(names.length).toBeGreaterThanOrEqual(26);
+    for (const name of names) {
+      const asset = ICON_ASSETS[name as keyof typeof ICON_ASSETS];
+      expect(asset.url).toContain(`icons/${name}.svg`);
+      expect(asset.size.width).toBe(24);
     }
-    expect(opticalStrokeWidth(0, 1.35)).toBe(1.35);
+    expect("opticalStrokeWidth" in iconsMod).toBe(false);
     expect("AppLogo" in iconsMod).toBe(false);
+    expect(String(iconsMod.Icon)).not.toContain("Canvas");
   });
 
   test("badgeForPath gives monochrome ≡ to extensionless ts/pdf and proper glyphs to real extensions", () => {
@@ -42,6 +49,43 @@ describe("L2 Industrial UI & Icon pure unit contracts", () => {
     expect(badgeForPath("pdf")).toBe("≡");
     expect(badgeForPath("main.ts")).toBe("TS");
     expect(badgeForPath("report.pdf")).toBe("PDF");
+  });
+
+  test("fileIconForPath draws one line-icon family per kind instead of mixed text badges", () => {
+    expect(fileIconForPath("Makefile")).toBe("file");
+    expect(fileIconForPath("ts")).toBe("file");
+    expect(fileIconForPath("src/App.tsx")).toBe("file-code");
+    expect(fileIconForPath("README.md")).toBe("file-text");
+    expect(fileIconForPath("notes.txt")).toBe("file-text");
+    expect(fileIconForPath("flow.mmd")).toBe("diagram");
+    expect(fileIconForPath("metrics.csv")).toBe("table");
+    expect(fileIconForPath("fix.patch")).toBe("file-diff");
+    expect(fileIconForPath("poster.png")).toBe("image");
+    expect(fileIconForPath("clip.mp4")).toBe("video");
+    expect(fileIconForPath("tone.wav")).toBe("music");
+    expect(fileIconForPath("nsh.json")).toBe("file-json");
+    expect(fileIconForPath("events.jsonl")).toBe("file-json");
+    expect(fileIconForPath("manual.pdf")).toBe("file-pdf");
+    expect(fileIconForPath("sample.bin")).toBe("file");
+  });
+
+  test("modalSurfaceClass gives dialogs a padded card and the palette an edge-to-edge popover surface", () => {
+    const palette = uiMod.modalSurfaceClass("palette");
+    expect(palette).toContain("bg-popover");
+    expect(palette).toContain("border-border");
+    expect(palette).toContain("overflow-hidden");
+    expect(palette).not.toContain("p-5");
+    expect(uiMod.modalSurfaceClass("dialog")).toContain("p-5");
+  });
+
+  test("tabCloseClass hides idle close buttons until the tab is hovered, keeps active/dirty ones visible", () => {
+    const idle = uiMod.tabCloseClass(false);
+    expect(idle).toContain("opacity-0");
+    expect(idle).toContain("group-hover/tab:opacity-100");
+    expect(idle).toContain("focus-visible:opacity-100");
+    expect(idle).toContain("motion-reduce:transition-none");
+    expect(uiMod.tabCloseClass(true)).not.toContain("opacity-0");
+    expect(uiMod.tabStripChipClass("h-9", false)).toContain("group/tab");
   });
 
   test("disambiguateTabParents adds parent/ only when two tabs share a basename", () => {
@@ -165,7 +209,7 @@ describe("L2 Industrial UI & Icon pure unit contracts", () => {
     expect(formatShortcut("")).toBe("");
   });
 
-  test("TabStrip class contracts draw 1px bottom horizon, subtle inter-tab border-r, active seam bridge, and trailing pr-2.5", () => {
+  test("TabStrip draws borderless pill tabs on the editor surface (Peek): no row horizon, no inter-tab dividers, no accent bar", () => {
     const helpers = uiMod as unknown as {
       tabStripRowClass?: (heightClass: string, extra?: string) => string;
       tabStripChipClass?: (heightClass: string, active: boolean) => string;
@@ -175,24 +219,63 @@ describe("L2 Industrial UI & Icon pure unit contracts", () => {
     expect(typeof helpers.tabStripChipClass).toBe("function");
 
     const rowCls = helpers.tabStripRowClass!("h-9");
-    expect(rowCls).toContain("bg-sidebar");
-    expect(rowCls).toContain("border-b");
-    expect(rowCls).toContain("border-border");
+    expect(rowCls).toContain("bg-background");
+    expect(rowCls).toContain("pl-1.5");
+    expect(rowCls).not.toContain("px-1.5");
+    expect(rowCls).not.toContain("border-b");
 
     const activeCls = helpers.tabStripChipClass!("h-9", true);
-    expect(activeCls).toContain("bg-background");
-    expect(activeCls).toContain("border-r");
-    expect(activeCls).toContain("border-border/60");
-    expect(activeCls).toContain("-mb-px");
-    expect(activeCls).toContain("pb-px");
+    expect(activeCls).toContain("rounded-md");
+    expect(activeCls).toContain("bg-foreground/10");
+    expect(activeCls).not.toContain("border-r");
 
     const inactiveCls = helpers.tabStripChipClass!("h-9", false);
     expect(inactiveCls).toContain("bg-transparent");
-    expect(inactiveCls).toContain("border-r");
-    expect(inactiveCls).toContain("border-border/60");
-    expect(inactiveCls).not.toContain("-mb-px");
+    expect(inactiveCls).toContain("hover:bg-foreground/5");
+    expect(inactiveCls).not.toContain("border-r");
 
-    expect(helpers.TAB_STRIP_TRAILING_CLASS).toContain("pr-2.5");
+    expect(String(uiMod.TabStrip)).not.toContain("h-[2px]");
+    expect(helpers.TAB_STRIP_TRAILING_CLASS).toContain("pl-1.5");
+    expect(helpers.TAB_STRIP_TRAILING_CLASS).toContain("pr-2");
+  });
+
+  test("modalPopupClass centers exact-width popup via mx-auto and margin top offset so backdrop receives outside clicks", () => {
+    const helpers = uiMod as unknown as {
+      modalPopupClass?: (widthClass?: string, topOffsetClass?: string) => string;
+    };
+    expect(typeof helpers.modalPopupClass).toBe("function");
+
+    const defCls = helpers.modalPopupClass!();
+    expect(defCls).toContain("mx-auto");
+    expect(defCls).toContain("mt-16");
+    expect(defCls).toContain("w-[480px]");
+    expect(defCls).toContain("max-w-[92%]");
+    expect(defCls).not.toContain("items-center");
+    expect(defCls).not.toContain("pt-");
+
+    const paletteCls = helpers.modalPopupClass!("w-[520px]", "mt-12");
+    expect(paletteCls).toContain("mx-auto");
+    expect(paletteCls).toContain("mt-12");
+    expect(paletteCls).toContain("w-[520px]");
+    expect(paletteCls).toContain("max-w-[92%]");
+  });
+
+  test("IconToggle supports ghost and toolbar variants without boolean switches; toolbar omits hover background", () => {
+    const iconToggleClass = (
+      uiMod as unknown as { iconToggleClass?: (variant?: "ghost" | "toolbar") => string }
+    ).iconToggleClass;
+    expect(typeof iconToggleClass).toBe("function");
+
+    const ghost = iconToggleClass!("ghost");
+    expect(ghost).toContain("hover:bg-foreground/10");
+    expect(ghost).toContain("active:bg-foreground/15");
+    expect(ghost).toContain("aria-pressed:bg-background");
+
+    const toolbar = iconToggleClass!("toolbar");
+    expect(toolbar).toContain("bg-transparent");
+    expect(toolbar).toContain("active:bg-foreground/15");
+    expect(toolbar).toContain("aria-pressed:");
+    expect(toolbar).not.toContain("hover:");
   });
 });
 
@@ -227,12 +310,20 @@ describe("L2 Industrial UI headless mount & reactive state transitions", () => {
             closeTestIdPrefix="terminal-tab-close"
             leading={(t) => <FileBadge name={t.path} />}
             trailing={
-              <IconButton
-                icon="plus"
-                iconSize={12}
-                testID="terminal-add-btn"
-                accessibilityLabel="New terminal tab"
-              />
+              <IconToolbar accessibilityLabel="Terminal actions">
+                <IconButton
+                  icon="plus"
+                  iconSize={14}
+                  testID="terminal-add-btn"
+                  accessibilityLabel="New terminal tab"
+                />
+                <IconButton
+                  icon="close"
+                  iconSize={14}
+                  testID="terminal-hide-btn"
+                  accessibilityLabel="Hide terminal"
+                />
+              </IconToolbar>
             }
             onSelect={(id) => activeTab.set(String(id))}
             onClose={(id) => tabs.update((l) => l.filter((x) => x.id !== String(id)))}
@@ -250,8 +341,31 @@ describe("L2 Industrial UI headless mount & reactive state transitions", () => {
             <SurfaceButton variant="secondary" size="sm" label="Cancel" />
             <SurfaceButton variant="ghost" selected label="Ghost" />
             <IconButton icon="branch" accessibilityLabel="Show changed files" tooltip="Changed files" />
+            <IconToggle
+              icon="sidebar"
+              accessibilityLabel="Toggle sidebar"
+              pressed={true}
+              {...({ variant: "toolbar" } as Record<string, unknown>)}
+              onChange={() => undefined}
+            />
+            <IconToggle
+              icon="files"
+              accessibilityLabel="Show all files"
+              pressed={false}
+              {...({ variant: "ghost" } as Record<string, unknown>)}
+              onChange={() => undefined}
+            />
+            <ActionTile
+              icon="folder"
+              label="Open Folder…"
+              shortcut="mod+o"
+              testID="tile-open"
+              onPress={() => undefined}
+            />
             <FileBadge name="ts" />
             <Icon name="sidebar" size={12} />
+            <Icon name="file-plus" size={14} />
+            <Icon name="terminal" size={14} />
             <Keycap shortcut="mod+p" />
             <SegmentedControl
               value={mode()}

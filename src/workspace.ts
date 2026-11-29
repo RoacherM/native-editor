@@ -1,4 +1,5 @@
 import { Buffer } from "buffer";
+import { fileId as nativeFileId } from "aed/native";
 import { cleanup, effect, host, type Accessor } from "nsh";
 import type { CommandItem, TreeItem } from "nsh/base";
 import type { Dirent } from "fs/promises";
@@ -22,7 +23,8 @@ import {
   probeImageDimensions,
   VIEWER_SPECS,
 } from "./classify";
-import { serialize, type WindowMode } from "./session";
+import { isUntitledPath } from "./fileOps";
+import { serialize } from "./session";
 import {
   normalizeDirPath,
   parseTarget,
@@ -49,6 +51,7 @@ export interface WorkspaceEntry {
   relPath: string;
   name: string;
   isDirectory: boolean;
+  fileId?: string | null;
   gitStatus?: GitStatusCode;
   children?: WorkspaceEntry[];
   /** A folder whose children are not all listed says why (FOLDER_NOTICES, moreItemsNotice). */
@@ -67,6 +70,8 @@ export interface WorkspaceSnapshot {
   commandItems: CommandItem[];
   /** Why the root itself cannot be listed (moved, deleted, unreadable); the tree is empty then. */
   rootNotice: string | null;
+  /** Whether the root directory listing was truncated or failed (skips root-level rename inference). */
+  rootTruncated?: boolean;
 }
 
 /** Single-point `fs.stat` result reused across file loads, prewarming, and tab checks. */
@@ -96,6 +101,7 @@ export interface WorkspaceIoDeps {
   readdirNames(dir: string): Promise<string[]>;
   readHead(filePath: string, count: number): Promise<Uint8Array>;
   runGit(args: string[], cwd: string): Promise<{ code?: number | null; stdout: string; stderr: string }>;
+  fileId?(targetPath: string): Promise<string | null> | string | null;
 }
 
 /** The snapshot of no workspace. */
@@ -111,6 +117,7 @@ export function emptySnapshot(): WorkspaceSnapshot {
     treeItemsChanged: [],
     commandItems: [],
     rootNotice: null,
+    rootTruncated: false,
   };
 }
 
@@ -219,6 +226,17 @@ export const DELETED_FILE_NOTICE = "Deleted — showing what was removed";
 /** Why a save of a copy whose file is gone fails. */
 export const FILE_MISSING_REASON = "the file was moved or deleted";
 
+/** Why a save refuses to clobber an unacknowledged external disk edit. */
+export const FILE_CONFLICT_REASON = "the file changed on disk outside Aed";
+
+/** Thrown by `saveFileText` when saving an unacknowledged conflict would overwrite external edits. */
+export class DiskConflictError extends Error {
+  constructor(message: string = FILE_CONFLICT_REASON) {
+    super(message);
+    this.name = "DiskConflictError";
+  }
+}
+
 const UTF8_BOM = new Uint8Array([0xef, 0xbb, 0xbf]);
 
 function startsWithBom(bytes: Uint8Array): boolean {
@@ -290,6 +308,7 @@ const DEFAULT_IO: WorkspaceIoDeps = {
   readdirNames: (dir) => fs.readdir(dir),
   readHead: defaultReadFileHead,
   runGit: (args, cwd) => process.run("git", args, { cwd }),
+  fileId: (targetPath) => nativeFileId(targetPath),
 };
 
 /** Single `fs.stat` call returning `{ stamp, size, isFile, isDirectory }`, or `null` when missing/unreadable. */
@@ -381,6 +400,22 @@ export function getInitialOpenFile(): string | null {
   return raw.trim().length > 0 ? raw : null;
 }
 
+function readStringHostParam(paramKey: string): string | null {
+  const raw = host?.params?.[paramKey];
+  return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
+}
+
+/** Optional isolated trash directory injected by E2E tests so real `~/.Trash` is never touched. */
+export function getTestTrashDir(): string | null {
+  return readStringHostParam("trashDir");
+}
+
+/** Whether Finder UI activation should be skipped during headless E2E tests. */
+export function isFinderRevealSuppressed(): boolean {
+  const raw = host?.params?.suppressFinderReveal;
+  return raw === true || raw === "1";
+}
+
 /** This process's own queue directory (`<cache>/open-<pid>`), or null when unset or outside cache. */
 export function resolveFinderQueueDir(rawOverride?: string, cacheDirOverride?: string): string | null {
   const raw = rawOverride ?? readHostOrEnvParam("openQueue", "AED_OPEN_QUEUE");
@@ -427,45 +462,6 @@ export async function consumeFinderOpenQueue(
       if (ref) refs.push(ref);
     }
     return refs;
-  });
-}
-
-export interface SyncWindowStateOptions {
-  queueDir?: string;
-  cacheDir?: string;
-  deps?: WorkspaceIoDeps;
-}
-
-function activeProcessQueueDir(opts?: SyncWindowStateOptions): string | null {
-  if (opts?.queueDir !== undefined) {
-    return resolveFinderQueueDir(opts.queueDir, opts.cacheDir);
-  }
-  const envQueue = process.env.AED_OPEN_QUEUE ?? "";
-  return envQueue ? resolveFinderQueueDir(envQueue, opts?.cacheDir) : null;
-}
-
-/** Write `<cache>/open-<pid>/state` (`home` / `loose` / `workspace\n<root>`) when `AED_OPEN_QUEUE` is active. */
-export async function syncWindowStateFile(
-  mode: WindowMode,
-  root: string,
-  opts?: SyncWindowStateOptions,
-): Promise<void> {
-  const dir = activeProcessQueueDir(opts);
-  if (!dir) return;
-  const deps = opts?.deps ?? DEFAULT_IO;
-  const content = mode === "workspace" ? `workspace\n${root}\n` : `${mode}\n`;
-  await withQueueLock(async () => {
-    try {
-      await deps.mkdir(dir);
-      if (!(await deps.lstat(dir)).isDirectory()) return;
-      const tmpPath = path.join(dir, ".state.tmp");
-      const dstPath = path.join(dir, "state");
-      await deps.unlink(tmpPath).catch(() => undefined);
-      await deps.writeFile(tmpPath, content);
-      await deps.rename(tmpPath, dstPath);
-    } catch {
-      // Best-effort hint for finder_bridge.m; external opens safely fall back to open -n.
-    }
   });
 }
 
@@ -547,6 +543,15 @@ function createLimiter(max: number): <T>(fn: () => Promise<T>) => Promise<T> {
   };
 }
 
+async function readEntryFileId(
+  full: string,
+  limit: <T>(fn: () => Promise<T>) => Promise<T>,
+  deps: WorkspaceIoDeps,
+): Promise<string | null> {
+  if (!deps.fileId) return null;
+  return limit(async () => (await deps.fileId?.(full)) ?? null);
+}
+
 async function buildScannedEntry(
   root: string,
   dir: string,
@@ -557,16 +562,20 @@ async function buildScannedEntry(
 ): Promise<WorkspaceEntry> {
   const full = path.join(dir, dirent.name);
   const isDirectory = dirent.isDirectory();
+  const [fileId, listing] = isDirectory
+    ? await Promise.all([readEntryFileId(full, limit, deps), scanDirectory(root, full, depth + 1, limit, deps)])
+    : [await readEntryFileId(full, limit, deps), null];
   const entry: WorkspaceEntry = {
     path: full,
     relPath: relativePath(root, full),
     name: dirent.name,
     isDirectory,
+    ...(fileId ? { fileId } : {}),
   };
-  if (!isDirectory) return entry;
-  const listing = await scanDirectory(root, full, depth + 1, limit, deps);
-  entry.children = listing.entries;
-  if (listing.notice) entry.notice = listing.notice;
+  if (listing) {
+    entry.children = listing.entries;
+    if (listing.notice) entry.notice = listing.notice;
+  }
   return entry;
 }
 
@@ -745,6 +754,7 @@ export async function scanWorkspace(
     entries: listing.entries,
     treeItemsAll: unlisted ? [] : toTreeItems(root, listing.entries, listing.notice),
     rootNotice,
+    rootTruncated: Boolean(listing.notice),
   };
   return withGitStatus(base, gitProbe.gitStatusMap);
 }
@@ -818,37 +828,61 @@ export async function readFolderStamps(
 /** A path moved by a rename: `[from, to]`, absolute. */
 export type Rename = readonly [string, string];
 
-function childrenByFolder(
+interface FolderListing {
+  children: WorkspaceEntry[];
+  truncated: boolean;
+}
+
+export interface DetectRenamesOptions {
+  rootTruncated?: boolean;
+}
+
+function foldersByPath(
   dir: string,
   entries: WorkspaceEntry[],
-  out: Map<string, WorkspaceEntry[]>,
-): Map<string, WorkspaceEntry[]> {
-  out.set(dir, entries);
+  truncated: boolean,
+  out: Map<string, FolderListing>,
+): Map<string, FolderListing> {
+  out.set(dir, { children: entries, truncated });
   for (const entry of entries) {
-    if (entry.isDirectory) childrenByFolder(entry.path, entry.children ?? [], out);
+    if (entry.isDirectory) {
+      foldersByPath(entry.path, entry.children ?? [], Boolean(entry.notice), out);
+    }
   }
   return out;
 }
 
-/** Detect 1-to-1 same-kind renames in a folder in O(K) time via `Set` membership. */
+function findVerifiedSingleRename(
+  oldChildren: WorkspaceEntry[],
+  newChildren: WorkspaceEntry[],
+): Rename | null {
+  const oldPaths = new Set(oldChildren.map((e) => e.path));
+  const newPaths = new Set(newChildren.map((n) => n.path));
+  const went = oldChildren.filter((e) => !newPaths.has(e.path));
+  const came = newChildren.filter((n) => !oldPaths.has(n.path));
+  if (went.length !== 1 || came.length !== 1) return null;
+  const [from, to] = [went[0], came[0]];
+  if (from.isDirectory !== to.isDirectory) return null;
+  if (!from.fileId || from.fileId !== to.fileId) return null;
+  return [from.path, to.path];
+}
+
+/** Detect verified 1-to-1 same-kind, same-inode renames, skipping truncated folders. */
 export function detectRenames(
   root: string,
   before: WorkspaceEntry[],
   after: WorkspaceEntry[],
+  opts?: DetectRenamesOptions,
 ): Rename[] {
-  const old = childrenByFolder(root, before, new Map());
-  const fresh = childrenByFolder(root, after, new Map());
+  const rootTruncated = Boolean(opts?.rootTruncated);
+  const old = foldersByPath(root, before, rootTruncated, new Map());
+  const fresh = foldersByPath(root, after, rootTruncated, new Map());
   const renames: Rename[] = [];
-  for (const [dir, oldChildren] of old) {
-    const newChildren = fresh.get(dir);
-    if (!newChildren) continue;
-    const oldPaths = new Set(oldChildren.map((e) => e.path));
-    const newPaths = new Set(newChildren.map((n) => n.path));
-    const went = oldChildren.filter((e) => !newPaths.has(e.path));
-    const came = newChildren.filter((n) => !oldPaths.has(n.path));
-    if (went.length === 1 && came.length === 1 && went[0].isDirectory === came[0].isDirectory) {
-      renames.push([went[0].path, came[0].path]);
-    }
+  for (const [dir, oldFolder] of old) {
+    const newFolder = fresh.get(dir);
+    if (!newFolder || oldFolder.truncated || newFolder.truncated) continue;
+    const hit = findVerifiedSingleRename(oldFolder.children, newFolder.children);
+    if (hit) renames.push(hit);
   }
   return renames;
 }
@@ -1198,6 +1232,15 @@ async function loadDeletedFile(
   };
 }
 
+async function assertDiskReadyForSave(file: LoadedFile, deps: WorkspaceIoDeps): Promise<void> {
+  if (file.diskStamp === null) return;
+  const disk = await statDisk(file.path, deps);
+  if (!disk) throw new Error(FILE_MISSING_REASON);
+  if (!file.diskChanged && isBehindDisk(file.diskStamp, disk.stamp)) {
+    throw new DiskConflictError();
+  }
+}
+
 /** Write `newText` for `file` (UTF-8, BOM kept) and recompute derived preview metadata. */
 export async function saveFileText(
   file: LoadedFile,
@@ -1205,9 +1248,7 @@ export async function saveFileText(
   root: string,
   deps: WorkspaceIoDeps = DEFAULT_IO,
 ): Promise<LoadedFile> {
-  if (file.diskStamp !== null && (await statDisk(file.path, deps)) === null) {
-    throw new Error(FILE_MISSING_REASON);
-  }
+  await assertDiskReadyForSave(file, deps);
   const bytes = encodeUtf8(newText, file.bom);
   await deps.writeFile(file.path, bytes);
   const kind = file.classification.kind;
@@ -1233,15 +1274,19 @@ export async function saveFileText(
   return updated;
 }
 
-/** Ask for a path to save `file` at (macOS save panel via osascript); null when cancelled. */
-export async function pickSavePath(file: LoadedFile): Promise<string | null> {
+/** Ask for a path to save `file` at (macOS save panel via osascript, or `host.params.savePath` in tests); null when cancelled. */
+export async function pickSavePath(file: LoadedFile, fallbackDir?: string): Promise<string | null> {
+  const testSavePath = readStringHostParam("savePath");
+  if (testSavePath !== null) {
+    return testSavePath === "__CANCEL__" ? null : testSavePath;
+  }
   const script = [
     "on run argv",
     'POSIX path of (choose file name with prompt "Save As" default name (item 1 of argv) default location (POSIX file (item 2 of argv)))',
     "end run",
   ];
   const args = script.flatMap((line) => ["-e", line]);
-  const dir = path.dirname(file.path);
+  const dir = isUntitledPath(file.path) ? (fallbackDir || os.homedir()) : path.dirname(file.path);
   try {
     const result = await process.run("osascript", [...args, file.name, dir], { cwd: execCwd(dir) });
     const picked = result.stdout.trim();

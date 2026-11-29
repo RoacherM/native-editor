@@ -17,12 +17,10 @@ import {
   untracked,
   View,
 } from "nsh";
-import { Select, type SelectItem } from "nsh/base";
-import { Icon } from "./icons";
 import { parseTarget, resolveTarget, type StatFn, type TargetOptions } from "./target";
 import { buildTerminalTheme, type TerminalTheme } from "./terminalTheme";
 import { EDITOR_THEMES, type EditorTheme } from "./themes";
-import { IconButton, TabStrip } from "./ui";
+import { formatShortcut, IconButton, IconToolbar, TabStrip } from "./ui";
 import { deferOutOfEffect, onceAsync, statDisk } from "./workspace";
 
 // DESIGN.md「内置 PTY 终端与 Ghostty 配置探测」. The terminal's tabs: a
@@ -45,12 +43,14 @@ export interface TerminalPaneProps {
   visible: Accessor<boolean>;
   fontFamily?: Accessor<string>;
   fontSize?: Accessor<number>;
-  shellPath?: Accessor<string>;
   theme?: Accessor<EditorTheme>;
-  onShellChange?: (shellPath: string) => void;
   onFileOpen?: TerminalFileOpenHandler;
+  /** Rises when a new tab is requested outside the toolbar (e.g. View menu / Ctrl+Shift+`). */
+  newTabRequest?: Accessor<number>;
   /** The last tab's shell exited: the panel should close. */
   onEmpty?: () => void;
+  /** The panel's hide button: close the panel, keep the shells running. */
+  onHide?: () => void;
 }
 
 export interface ExternalTerminalApp {
@@ -76,7 +76,7 @@ export interface GhosttyConfig {
 
 export interface TerminalEnvironment {
   externalApps: ExternalTerminalApp[];
-  shells: ShellProfile[];
+  shell: ShellProfile;
   ghostty: GhosttyConfig;
 }
 
@@ -216,15 +216,17 @@ const TERMINAL_APP_CANDIDATES: readonly TerminalAppCandidate[] = [
   },
 ];
 
-const SHELL_CANDIDATES = [
-  "/bin/zsh",
-  "/opt/homebrew/bin/fish",
-  "/usr/local/bin/fish",
-  "/opt/homebrew/bin/nu",
-  "/opt/homebrew/bin/bash",
-  "/bin/bash",
-  "/bin/sh",
+const ORDERED_SHELL_CANDIDATES: readonly ShellProfile[] = [
+  { name: "zsh", path: "/bin/zsh" },
+  { name: "zsh", path: "/usr/bin/zsh" },
+  { name: "bash", path: "/bin/bash" },
+  { name: "bash", path: "/opt/homebrew/bin/bash" },
+  { name: "bash", path: "/usr/local/bin/bash" },
+  { name: "sh", path: "/bin/sh" },
 ];
+
+const DEFAULT_SHELL_PROFILE: ShellProfile = { name: "zsh", path: "/bin/zsh" };
+const FALLBACK_SH_PROFILE: ShellProfile = { name: "sh", path: "/bin/sh" };
 
 const SYSTEM_TERMINAL_BUNDLE = "/System/Applications/Utilities/Terminal.app";
 
@@ -348,49 +350,23 @@ async function detectExternalTerminals(
   return found;
 }
 
-function defaultShellProfile(envShell = process.env.SHELL): ShellProfile {
-  const shellPath = envShell || "/bin/zsh";
-  return { name: path.basename(shellPath) || "shell", path: shellPath };
-}
-
-function collectUniqueShellPaths(
-  ghosttyCommand: string | undefined,
-  envShell: string | undefined,
-): string[] {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-  for (const raw of [ghosttyCommand, envShell, ...SHELL_CANDIDATES]) {
-    if (!raw) continue;
-    const clean = raw.trim().split(/\s+/)[0];
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    ordered.push(clean);
-  }
-  return ordered;
-}
-
-async function detectShellProfiles(
-  ghosttyCommand: string | undefined,
-  envShell: string | undefined,
+async function detectPreferredShell(
   pathExists: (targetPath: string) => Promise<boolean>,
-): Promise<ShellProfile[]> {
-  const candidates = collectUniqueShellPaths(ghosttyCommand, envShell);
-  const hits = await Promise.all(candidates.map((cand) => pathExists(cand)));
-  const profiles = candidates
-    .filter((_, idx) => hits[idx])
-    .map((clean) => ({ name: path.basename(clean), path: clean }));
-  return profiles.length > 0 ? profiles : [defaultShellProfile(envShell)];
+): Promise<ShellProfile> {
+  const hits = await Promise.all(ORDERED_SHELL_CANDIDATES.map((cand) => pathExists(cand.path)));
+  const idx = hits.indexOf(true);
+  return idx >= 0 ? ORDERED_SHELL_CANDIDATES[idx] : FALLBACK_SH_PROFILE;
 }
 
 export async function probeTerminalEnvironment(
   io: TerminalEnvIo = defaultTerminalEnvIo(),
 ): Promise<TerminalEnvironment> {
-  const ghostty = await loadGhosttyConfig(io.home, io.readText);
-  const [externalApps, shells] = await Promise.all([
+  const [ghostty, externalApps, shell] = await Promise.all([
+    loadGhosttyConfig(io.home, io.readText),
     detectExternalTerminals(io.home, io.pathExists),
-    detectShellProfiles(ghostty.command, io.envShell, io.pathExists),
+    detectPreferredShell(io.pathExists),
   ]);
-  return { externalApps, shells, ghostty };
+  return { externalApps, shell, ghostty };
 }
 
 export const discoverTerminalEnvironment: () => Promise<TerminalEnvironment> = onceAsync(() =>
@@ -409,6 +385,7 @@ interface SessionDeps {
   app: Accessor<ExternalTerminalApp | undefined>;
   /** The test channel is in use: mirrors are kept current. */
   mirrorOn: Accessor<boolean>;
+  onFileOpen?: TerminalFileOpenHandler;
   /** A tab's shell exited (not one replaced by a new shell). */
   exited: (tab: TermTab) => void;
 }
@@ -420,7 +397,7 @@ function createTermTab(id: number, initialShell: ShellProfile, deps: SessionDeps
     id,
     shell,
     programTitle,
-    title: computed(() => `${id}: ${programTitle() || shell().name}`),
+    title: computed(() => programTitle() || shell().name),
     session: new TerminalSession(DEFAULT_ROWS, DEFAULT_COLS),
     startedIn: null,
     gate: null,
@@ -490,19 +467,19 @@ export function createSessionInputGate(
   );
 }
 
-/** Start a tab's shell (once); a failure shows in the terminal, not as a crash. */
+/** Start a tab's shell off-thread (once); a failure shows in the terminal, not as a crash. */
 function startSession(tab: TermTab, deps: SessionDeps): void {
   if (tab.session.running) return;
   const options = buildShellStartOptions(tab, deps);
-  try {
-    tab.session.setNotifyOutput(true);
-    tab.session.start(options);
-    tab.startedIn = options.cwd;
-    tab.typed = false;
-    tab.gate = createSessionInputGate(tab.session, deps.mirrorOn);
-  } catch (error) {
+  tab.session.setNotifyOutput(true);
+  tab.startedIn = options.cwd;
+  tab.typed = false;
+  tab.gate = createSessionInputGate(tab.session, deps.mirrorOn);
+  void tab.session.startAsync(options).catch((error: unknown) => {
+    tab.startedIn = null;
+    tab.gate = null;
     tab.session.feed(`[error] ${String(error)}\r\n`);
-  }
+  });
 }
 
 /** Replace a tab's shell with a fresh one, on a clean screen. */
@@ -515,20 +492,14 @@ function restartSession(tab: TermTab, deps: SessionDeps): void {
   refreshMirror(tab, deps);
 }
 
-/** Whether the user typed into the tab's running shell. */
-function typedInto(tab: TermTab): boolean {
-  return tab.session.running && (tab.session.used || tab.typed);
-}
-
 /**
- * A new default shell (Preferences): tabs nobody has typed into take it,
- * restarting if their old shell runs; used tabs keep theirs.
+ * A new default shell (Preferences or Ghostty discovery): only tabs whose shell
+ * has never been started yet adopt it; running tabs stay untouched.
  */
-function adoptShell(tabs: TermTab[], shell: ShellProfile, deps: SessionDeps): void {
+function adoptUnstartedShell(tabs: TermTab[], shell: ShellProfile): void {
   for (const tab of tabs) {
-    if (typedInto(tab) || untracked(() => tab.shell().path) === shell.path) continue;
-    tab.shell.set(shell);
-    if (tab.session.running) restartSession(tab, deps);
+    if (tab.startedIn !== null || tab.session.running) continue;
+    if (untracked(() => tab.shell().path) !== shell.path) tab.shell.set(shell);
   }
 }
 
@@ -626,53 +597,6 @@ function openLink(
   );
 }
 
-function resolveShellByPath(
-  list: ShellProfile[],
-  targetPath: string | undefined,
-  fallback: ShellProfile,
-): ShellProfile {
-  if (!targetPath) return list[0] || fallback;
-  const matched = list.find((s) => s.path === targetPath || s.name === targetPath);
-  if (matched) return matched;
-  return { name: path.basename(targetPath) || "shell", path: targetPath };
-}
-
-export function ShellSelectOptionRow(props: {
-  value: string;
-  title: string;
-  selected: boolean;
-  theme: Accessor<EditorTheme>;
-}): JSX.Element {
-  const shellName = props.value.split("/").pop() || props.title;
-  return (
-    <View
-      testID={`shell-option-${shellName}`}
-      style={props.selected ? { backgroundColor: props.theme().ui.selection } : undefined}
-      class="h-7 px-3 rounded flex-row items-center justify-between gap-2 select-none group-focus:bg-foreground/10"
-    >
-      <View class="flex-row items-center gap-2 min-w-0 flex-1">
-        <Text
-          style={{ color: props.theme().ui.foreground }}
-          class={`text-xs font-mono shrink-0 ${props.selected ? "font-medium" : "font-normal"}`}
-        >
-          {shellName}
-        </Text>
-        <Text
-          style={{ color: props.theme().ui.mutedForeground }}
-          class="text-[11px] font-mono truncate"
-        >
-          {props.value}
-        </Text>
-      </View>
-      <View class="w-4 items-center justify-center shrink-0">
-        <If when={props.selected}>
-          <Icon name="check" size={12} tint={() => props.theme().ui.accent} />
-        </If>
-      </View>
-    </View>
-  );
-}
-
 /** A pane's state, shared by the functions below and its component. */
 interface TerminalModel {
   tabs: Signal<TermTab[]>;
@@ -705,10 +629,17 @@ function createTerminalModel(
   app: Accessor<ExternalTerminalApp | undefined>,
   visible: Accessor<boolean>,
   onEmpty: () => void,
+  onFileOpen?: TerminalFileOpenHandler,
 ): TerminalModel {
   let counter = 1;
   const mirrorOn = signal(false);
-  const deps: SessionDeps = { cwd, app, mirrorOn, exited: (tab) => shellExited(model, tab.id) };
+  const deps: SessionDeps = {
+    cwd,
+    app,
+    mirrorOn,
+    onFileOpen,
+    exited: (tab) => shellExited(model, tab.id),
+  };
   const firstTab = createTermTab(counter, firstShell, deps);
   const model: TerminalModel = {
     tabs: signal<TermTab[]>([firstTab]),
@@ -746,9 +677,13 @@ function addTab(model: TerminalModel, shell: ShellProfile): void {
   focusTerminal(model);
 }
 
-/** Close a tab and its shell; the last tab is replaced first (never no tab). */
+/**
+ * A tab's × (or its shell exiting). Closing the last one closes the panel, as `exit` does and as
+ * VS Code and Ghostty do; the panel's next opening starts a fresh shell.
+ */
 function closeTab(model: TerminalModel, id: number): void {
   if (untracked(() => model.tabs()).length === 1) {
+    model.onEmpty();
     addTab(model, untracked(() => model.selectedShell()));
   }
   untracked(() => model.tabs())
@@ -766,25 +701,7 @@ function closeTab(model: TerminalModel, id: number): void {
  * tab's closing also closes the panel; its new tab starts when it shows.
  */
 function shellExited(model: TerminalModel, id: number): void {
-  if (untracked(() => model.tabs()).length === 1) model.onEmpty();
   closeTab(model, id);
-}
-
-/**
- * The user picked a shell in the dropdown: it becomes the default for new
- * tabs; the active tab switches to it unless someone typed into it, then
- * the shell opens in a new tab instead (a used session is never killed).
- */
-function pickShell(model: TerminalModel, shell: ShellProfile): void {
-  model.selectedShell.set(shell);
-  const tab = activeTabOf(model);
-  if (typedInto(tab)) {
-    addTab(model, shell);
-    return;
-  }
-  tab.shell.set(shell);
-  restartSession(tab, model.deps);
-  focusTerminal(model);
 }
 
 /** Test-channel input as bytes: `binary` gives one byte per character. */
@@ -835,26 +752,27 @@ const TEST_MESSAGES: Record<
   focus: (model, _tab, msg) => {
     if (typeof msg.focused === "boolean") model.focused.set(msg.focused);
   },
+  link: (model, tab, msg) => {
+    if (typeof msg.text === "string") {
+      void openLink(msg.text, tab, untracked(() => model.deps.cwd()), model.deps.onFileOpen);
+    }
+  },
 };
 
 interface KnownEnvironmentSignals {
-  shells: Signal<ShellProfile[]>;
   selectedShell: Signal<ShellProfile>;
   externalApps: Signal<ExternalTerminalApp[]>;
   ghosttyCfg: Signal<GhosttyConfig>;
 }
 
-/** What `discoverTerminalEnvironment` found, into the pane's signals; the preferred shell is selected. */
+/** What `discoverTerminalEnvironment` found, into the pane's signals; unstarted tabs adopt the resolved shell. */
 function applyEnvironment(
   env: TerminalEnvironment,
   known: KnownEnvironmentSignals,
-  preferred: string | undefined,
-  fallback: ShellProfile,
+  tabs: TermTab[],
 ): void {
-  if (env.shells.length > 0) {
-    known.shells.set(env.shells);
-    known.selectedShell.set(resolveShellByPath(env.shells, preferred, fallback));
-  }
+  known.selectedShell.set(env.shell);
+  adoptUnstartedShell(tabs, env.shell);
   if (env.externalApps.length > 0) known.externalApps.set(env.externalApps);
   known.ghosttyCfg.set(env.ghostty);
 }
@@ -875,22 +793,30 @@ function terminalFont(
   return { fontFamily: family, fontSize: props.fontSize?.() ?? fallbackSize };
 }
 
-/** Tabs, the new-tab button and the shell dropdown. */
+/**
+ * A terminal tab's label: what it runs, alone; with several tabs, its place among them first
+ * ("2 · zsh"), renumbered as tabs close, as iTerm's and Ghostty's ⌘1…⌘9. The tab's `id` stays a
+ * counter, for its session and test ids, and never shows.
+ */
+export function terminalTabLabel(title: string, index: number, count: number): string {
+  return count > 1 ? `${index + 1} · ${title}` : title;
+}
+
+/** Tabs, the flat `+` new-tab button, and the panel hide button. */
 function TerminalToolbar(props: {
   model: TerminalModel;
-  theme: Accessor<EditorTheme>;
-  activeTab: Accessor<TermTab>;
-  shellItems: Accessor<SelectItem[]>;
-  onPick: (shellPath: string | undefined) => void;
+  /** Hides the panel, keeping its shells (⌘J brings them back), as VS Code's panel × does. */
+  onHide: () => void;
 }): JSX.Element {
   return (
     <TabStrip
-      heightClass="h-8"
+      heightClass="h-9"
+      surface="sidebar"
       mono
       items={props.model.tabs()}
       activeId={props.model.activeId()}
       getId={(tab) => tab.id}
-      getLabel={(tab) => tab.title()}
+      getLabel={(tab) => terminalTabLabel(tab.title(), props.model.tabs().indexOf(tab), props.model.tabs().length)}
       getTestKey={(tab) => tab.id}
       selectTestIdPrefix="terminal-tab"
       closeTestIdPrefix="terminal-tab-close"
@@ -900,54 +826,25 @@ function TerminalToolbar(props: {
       }}
       onClose={(id) => closeTab(props.model, Number(id))}
       trailing={
-        <View class="flex-row items-center gap-1.5 px-2 shrink-0">
+        <IconToolbar accessibilityLabel="Terminal actions">
           <IconButton
             icon="plus"
-            iconSize={12}
+            iconSize={14}
             testID="terminal-add-btn"
             accessibilityLabel="New terminal tab"
+            tooltip={`New Terminal Tab (${formatShortcut("ctrl+shift+`")})`}
             onPress={() => addTab(props.model, props.model.selectedShell())}
           />
-          <Select
-            testID="terminal-shell-select"
-            accessibilityLabel="Select shell"
-            items={props.shellItems()}
-            value={props.activeTab().shell().path}
-            placement="top"
-            align="end"
-            offset={6}
-            onChange={({ value }) => props.onPick(value || undefined)}
-            trigger={
-              <View
-                testID="terminal-shell-trigger"
-                style={{ backgroundColor: props.theme().ui.background }}
-                class="h-6 px-2 flex-row items-center gap-1.5 rounded"
-              >
-                <Text style={{ color: props.theme().ui.foreground }} class="text-[11px] font-mono">
-                  {props.activeTab().shell().name}
-                </Text>
-                <Icon
-                  name="chevron-down"
-                  size={10}
-                  tint={() => props.theme().ui.mutedForeground}
-                />
-              </View>
-            }
-            popupClass="w-56 rounded-lg shadow-2xl p-1"
-            popupStyle={{ backgroundColor: props.theme().ui.card }}
-            itemClass="group rounded"
-            renderItem={(item) => (
-              <ShellSelectOptionRow
-                value={item.value}
-                title={item.title}
-                selected={item.value === props.activeTab().shell().path}
-                theme={props.theme}
-              />
-            )}
+          <IconButton
+            icon="close"
+            iconSize={14}
+            testID="terminal-hide-btn"
+            accessibilityLabel="Hide terminal"
+            tooltip={`Hide Terminal (${formatShortcut("mod+j")})`}
+            onPress={props.onHide}
           />
-        </View>
+        </IconToolbar>
       }
-      class="border-b border-border"
     />
   );
 }
@@ -965,23 +862,17 @@ function bindTerminalLifecycleEffects(
   model: TerminalModel,
   known: KnownEnvironmentSignals,
   props: TerminalPaneProps,
-  fallbackShell: ShellProfile,
 ): void {
   cleanup(host.on("aed.terminal.test", (data) => onTestMessage(model, data)));
 
   effect(() => {
     void discoverTerminalEnvironment().then((env) => {
-      applyEnvironment(env, known, untracked(() => props.shellPath?.()), fallbackShell);
+      applyEnvironment(
+        env,
+        known,
+        untracked(() => model.tabs()),
+      );
     });
-  });
-
-  // A new default shell from Preferences: unused tabs take it.
-  effect(() => {
-    const extPath = props.shellPath?.();
-    if (!extPath) return;
-    const resolved = resolveShellByPath(untracked(() => known.shells()), extPath, fallbackShell);
-    known.selectedShell.set(resolved);
-    deferOutOfEffect(() => adoptShell(untracked(() => model.tabs()), resolved, model.deps));
   });
 
   // Shells start the first time the panel shows (outside effect pass: DESIGN.md trap #8).
@@ -992,6 +883,17 @@ function bindTerminalLifecycleEffects(
     }
     deferOutOfEffect(() => startShown(model));
   });
+
+  if (props.newTabRequest) {
+    let seenNewTab = untracked(props.newTabRequest);
+    effect(() => {
+      const req = props.newTabRequest!();
+      if (req !== seenNewTab) {
+        seenNewTab = req;
+        deferOutOfEffect(() => addTab(model, untracked(() => model.selectedShell())));
+      }
+    });
+  }
 }
 
 function bindTerminalFolderAndKeyEffects(model: TerminalModel, props: TerminalPaneProps): void {
@@ -1020,21 +922,18 @@ function bindTerminalFolderAndKeyEffects(model: TerminalModel, props: TerminalPa
  * Ghostty font settings.
  */
 export function TerminalPane(props: TerminalPaneProps): JSX.Element {
-  const fallbackShell = defaultShellProfile();
-  const shells = signal<ShellProfile[]>([fallbackShell]);
-  const selectedShell = signal<ShellProfile>(
-    resolveShellByPath([fallbackShell], untracked(() => props.shellPath?.()), fallbackShell),
-  );
+  const selectedShell = signal<ShellProfile>(DEFAULT_SHELL_PROFILE);
   const externalApps = signal<ExternalTerminalApp[]>([]);
   const ghosttyCfg = signal<GhosttyConfig>({});
   const primaryExternal = computed(() => externalApps()[0]);
   const model = createTerminalModel(
-    untracked(() => selectedShell()),
+    DEFAULT_SHELL_PROFILE,
     selectedShell,
     props.cwd,
     primaryExternal,
     props.visible,
     () => props.onEmpty?.(),
+    props.onFileOpen,
   );
 
   const activeTab = computed(
@@ -1043,34 +942,23 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   const activeTheme = computed(() => props.theme?.() ?? EDITOR_THEMES[0]);
   const font = computed(() => terminalFont(props, ghosttyCfg()));
   const termTheme = computed(() => buildTerminalTheme(activeTheme()));
-  const shellItems = computed<SelectItem[]>(() =>
-    shells().map((s) => ({ value: s.path, title: s.name, subtitle: s.path })),
-  );
 
   bindTerminalLifecycleEffects(
     model,
-    { shells, selectedShell, externalApps, ghosttyCfg },
+    { selectedShell, externalApps, ghosttyCfg },
     props,
-    fallbackShell,
   );
   bindTerminalFolderAndKeyEffects(model, props);
 
   return (
     <View
       style={{ backgroundColor: activeTheme().ui.sidebar }}
-      class="flex-1 flex-col"
+      class="flex-1 flex-col border-t border-border/60"
       testID="terminal-pane"
     >
       <TerminalToolbar
         model={model}
-        theme={activeTheme}
-        activeTab={activeTab}
-        shellItems={shellItems}
-        onPick={(value) => {
-          const shell = resolveShellByPath(shells(), value, fallbackShell);
-          props.onShellChange?.(shell.path);
-          pickShell(model, shell);
-        }}
+        onHide={() => props.onHide?.()}
       />
 
       <View style={{ backgroundColor: activeTheme().ui.background }} class="flex-1">

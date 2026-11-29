@@ -213,7 +213,7 @@ static void exportTargets(const OpenTargets *targets) {
 
 int main(int argc, char *argv[]) {
   // Only this launch's arguments say what to open: a shell in an Aed terminal
-  // (and `open -n` from finder_bridge.m) inherits the window's own values.
+  // inherits the window's own environment values.
   static const char *const inherited[] = {"AED_OPEN_FILE", "AED_ROOT", "AED_OPEN_QUEUE",
                                           "NATIVE_EDITOR_OPEN_FILE", "NATIVE_EDITOR_ROOT"};
   for (size_t i = 0; i < sizeof inherited / sizeof *inherited; i++) unsetenv(inherited[i]);
@@ -231,7 +231,15 @@ int main(int argc, char *argv[]) {
       recordArgPath(argv[i], &targets);
     }
   }
-  if (workspace) setenv("AED_ROOT", workspace, 1);
+  if (workspace) {
+    char wsResolved[PATH_MAX];
+    struct stat wsSt;
+    if (realpath(workspace, wsResolved) && stat(wsResolved, &wsSt) == 0 && S_ISDIR(wsSt.st_mode)) {
+      setenv("AED_ROOT", wsResolved, 1);
+    } else {
+      setenv("AED_ROOT", workspace, 1);
+    }
+  }
   exportTargets(&targets);
 
   char exePath[PATH_MAX];
@@ -247,10 +255,6 @@ int main(int argc, char *argv[]) {
   char *lastSlash = strrchr(realExe, '/');
   if (!lastSlash) return 1;
   *lastSlash = '\0';
-
-  char dylibPath[PATH_MAX];
-  snprintf(dylibPath, sizeof(dylibPath), "%s/libFinderBridge.dylib", realExe);
-  setenv("DYLD_INSERT_LIBRARIES", dylibPath, 1);
 
   char corePath[PATH_MAX];
   snprintf(corePath, sizeof(corePath), "%s/AedCore", realExe);

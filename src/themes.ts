@@ -80,6 +80,11 @@ function defineTheme(
 }
 
 export const DEFAULT_THEME_ID = "industrial-paper";
+export const DEFAULT_DARK_THEME_ID = "industrial-carbon";
+
+export function defaultThemeIdForScheme(scheme: "light" | "dark"): string {
+  return scheme === "dark" ? DEFAULT_DARK_THEME_ID : DEFAULT_THEME_ID;
+}
 
 export const EDITOR_THEMES: readonly EditorTheme[] = [
   // DESIGN.md「界面设计语言（Industrial）」: paper, ink, one signal red, stone.
@@ -99,8 +104,8 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       gutter: "#efebe3",
       activeLine: "#e7e2d8",
       selection: "#d7381e2e",
-      statusBar: "#141414",
-      statusBarForeground: "#d9d3c7",
+      statusBar: "#dcd6c8",
+      statusBarForeground: "#4a463f",
     },
     syntax: {
       keyword: "#bf3219",
@@ -1045,6 +1050,7 @@ export function computeSyntaxDecorations(
   return decos;
 }
 
+const FIRST_FRAME_SYNC_LINES = 160;
 const MAX_NATIVE_LINES = 3000;
 const FALLBACK_ONLY_LANGS = new Set(["srt", "vtt", "mermaid"]);
 
@@ -1156,4 +1162,47 @@ export async function highlightSyntaxAsync(
   } catch {
     return computeSyntaxDecorations(text, lang, syntaxClassesOrTheme, cacheKey);
   }
+}
+
+/**
+ * Synchronously recolors already-cached TextMate quads (`NATIVE_QUADS_CACHE`) for `text`
+ * without re-running JS regex heuristics or TextMate parsing, or `null` on cache miss.
+ */
+export function decodeCachedNativeSyntax(
+  text: string,
+  language: string,
+  syntaxClassesOrTheme: SyntaxPalette | EditorTheme,
+  cacheKey?: string
+): EditorDecoration[] | null {
+  if (!text || language === "plaintext") return [];
+  const lang = language.toLowerCase();
+  if (FALLBACK_ONLY_LANGS.has(lang)) return null;
+  const headSlice = sliceHeadLines(text, MAX_NATIVE_LINES);
+  const quadKey = buildNativeQuadKey(headSlice, lang, cacheKey);
+  if (!quadKey) return null;
+  const cached = NATIVE_QUADS_CACHE.get(quadKey);
+  if (!cached || cached.headSlice !== headSlice) return null;
+  return decodeNativeSyntaxQuads(cached.quads, syntaxClassesOrTheme);
+}
+
+/**
+ * Fast first-frame syntax decorations before async TextMate finishes: reuses cached native quads
+ * when warm, falls back to full sync rules for subtitle/Mermaid buffers, or highlights only the
+ * leading viewport slice (`FIRST_FRAME_SYNC_LINES = 160`) on cold code opens.
+ */
+export function computeInitialSyntaxDecorations(
+  text: string,
+  language: string,
+  syntaxClassesOrTheme: SyntaxPalette | EditorTheme,
+  cacheKey?: string
+): EditorDecoration[] {
+  if (!text || language === "plaintext") return [];
+  const lang = language.toLowerCase();
+  if (FALLBACK_ONLY_LANGS.has(lang)) {
+    return computeSyntaxDecorations(text, lang, syntaxClassesOrTheme, cacheKey);
+  }
+  const cachedNative = decodeCachedNativeSyntax(text, lang, syntaxClassesOrTheme, cacheKey);
+  if (cachedNative !== null) return cachedNative;
+  const headSlice = sliceHeadLines(text, FIRST_FRAME_SYNC_LINES);
+  return decorateBoundedLines(headSlice, lang, resolveSyntaxPalette(syntaxClassesOrTheme));
 }

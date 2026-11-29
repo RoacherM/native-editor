@@ -1,8 +1,35 @@
+import { TerminalSession } from "aed/native";
 import { describe, expect, open, test } from "nsh/test";
 import * as termMod from "./TerminalPane";
 import { linkTarget } from "./TerminalPane";
 
+async function runShTerm(command: string): Promise<void> {
+  const session = new TerminalSession(40, 500);
+  try {
+    session.start({ shell: "/bin/sh", cwd: "/tmp", termProgram: "aed-test", resourcesDir: "" });
+    session.write(new TextEncoder().encode(`( ${command} ); exit $?\n`));
+    for (;;) {
+      const ev = await session.nextEvent();
+      if (ev.kind === "exit") {
+        if (ev.code !== 0) throw new Error(`runShTerm failed (${ev.code})`);
+        return;
+      }
+      if (ev.kind === "closed") throw new Error("runShTerm closed unexpectedly");
+    }
+  } finally {
+    session.close();
+  }
+}
+
 describe("TerminalPane Wave 2B unit & headless contracts", () => {
+  test("terminal tab labels: the program alone, a position prefix only among several, never a running counter", () => {
+    expect(termMod.terminalTabLabel("zsh", 0, 1)).toBe("zsh");
+    expect(termMod.terminalTabLabel("zsh", 0, 2)).toBe("1 · zsh");
+    expect(termMod.terminalTabLabel("vim", 1, 2)).toBe("2 · vim");
+    expect("buildShellProfileMenuItems" in termMod).toBe(false);
+    expect("NewTabProfileItem" in termMod).toBe(false);
+  });
+
   test("linkTarget preserves App.test.tsx compatibility and supports #L anchors and OSC 8 file:// URLs", () => {
     expect(linkTarget("https://example.com/a?b=1", "/w", "/h")).toEqual({
       url: "https://example.com/a?b=1",
@@ -130,10 +157,10 @@ describe("TerminalPane Wave 2B unit & headless contracts", () => {
     const compiled = Object.values(termMod).map(String).join("\n");
     expect(compiled).toContain("setNotifyOutput");
     expect(compiled).not.toContain("cursor-pointer");
-    expect(compiled).toContain("group-focus:bg-foreground/10");
+    expect("NewTabProfileItem" in termMod).toBe(false);
   });
 
-  test("probeTerminalEnvironment parallelizes pathExists/config reads via Promise.all and discoverTerminalEnvironment memoizes once per process", async () => {
+  test("probeTerminalEnvironment picks zsh first, falls back to bash when zsh is absent, ignores envShell/Ghostty command, and memoizes once per process", async () => {
     const probeEnv = (
       termMod as unknown as {
         probeTerminalEnvironment?: (io: {
@@ -148,44 +175,46 @@ describe("TerminalPane Wave 2B unit & headless contracts", () => {
 
     let inflight = 0;
     let maxInflight = 0;
-    const checkedPaths: string[] = [];
+    const readGhostty = async (p: string) => {
+      await Promise.resolve();
+      return p.endsWith("config.ghostty")
+        ? 'font-family = "JetBrains Mono"\nfont-size = 14\ncommand = /opt/homebrew/bin/fish --login\n'
+        : null;
+    };
 
-    const env = await probeEnv!({
+    const withZsh = await probeEnv!({
       home: "/Users/me",
-      envShell: "/bin/zsh",
-      readText: async (p) => {
-        await Promise.resolve();
-        if (p.endsWith("config.ghostty")) {
-          return 'font-family = "JetBrains Mono"\nfont-size = 14\ncommand = /opt/homebrew/bin/fish --login\n';
-        }
-        return null;
-      },
+      envShell: "/bin/bash",
+      readText: readGhostty,
       pathExists: async (p) => {
-        checkedPaths.push(p);
         inflight += 1;
         if (inflight > maxInflight) maxInflight = inflight;
         await new Promise((r) => setTimeout(r, 5));
         inflight -= 1;
-        return (
-          p === "/Applications/Ghostty.app" ||
-          p === "/opt/homebrew/bin/fish" ||
-          p === "/bin/zsh" ||
-          p === "/bin/sh"
-        );
+        return p === "/Applications/Ghostty.app" || p === "/bin/zsh" || p === "/bin/bash";
       },
     });
 
     expect(maxInflight).toBeGreaterThan(2);
-    // /bin/zsh from envShell and SHELL_CANDIDATES is deduplicated before statting!
-    expect(checkedPaths.filter((p) => p === "/bin/zsh").length).toBe(1);
-    expect(env.ghostty.fontFamily).toBe("JetBrains Mono");
-    expect(env.ghostty.fontSize).toBe(14);
-    expect(env.shells.map((s) => s.path)).toEqual([
-      "/opt/homebrew/bin/fish",
-      "/bin/zsh",
-      "/bin/sh",
-    ]);
-    expect(env.externalApps[0]?.id).toBe("ghostty");
+    expect(withZsh.ghostty.fontFamily).toBe("JetBrains Mono");
+    expect(withZsh.ghostty.fontSize).toBe(14);
+    expect(withZsh.shell).toEqual({ name: "zsh", path: "/bin/zsh" });
+    expect(withZsh.externalApps[0]?.id).toBe("ghostty");
+
+    const withoutZsh = await probeEnv!({
+      home: "/Users/me",
+      envShell: "/bin/sh",
+      readText: async () => null,
+      pathExists: async (p) => p === "/bin/bash" || p === "/bin/sh",
+    });
+    expect(withoutZsh.shell).toEqual({ name: "bash", path: "/bin/bash" });
+
+    const onlySh = await probeEnv!({
+      home: "/Users/me",
+      readText: async () => null,
+      pathExists: async () => false,
+    });
+    expect(onlySh.shell).toEqual({ name: "sh", path: "/bin/sh" });
 
     // Process-wide memoization via onceAsync
     const p1 = termMod.discoverTerminalEnvironment();
@@ -193,7 +222,7 @@ describe("TerminalPane Wave 2B unit & headless contracts", () => {
     expect(p1).toBe(p2);
   });
 
-  test("headless E2E: TabStrip keeps id:terminal-add-btn and label:Select shell reachable when tabs overflow", async () => {
+  test("headless E2E: TabStrip keeps id:terminal-add-btn and id:terminal-hide-btn reachable when tabs overflow, with no shell switcher dropdown", async () => {
     const app = await open("../App.tsx", { platform: "macos", width: 1280, height: 800 });
     if (app.shows("id:titlebar-toggle-terminal")) {
       await app.press("id:titlebar-toggle-terminal");
@@ -203,8 +232,10 @@ describe("TerminalPane Wave 2B unit & headless contracts", () => {
     await app.waitFor("id:terminal-pane");
     await app.setViewport(780, 600);
 
-    expect(app.shows("label:Select shell")).toBe(true);
+    expect(app.shows("id:terminal-shell-select")).toBe(false);
+    expect(app.shows("label:Select shell")).toBe(false);
     expect(app.shows("label:New terminal tab")).toBe(true);
+    expect(app.shows("label:Hide terminal")).toBe(true);
 
     for (let i = 0; i < 8; i += 1) {
       await app.press("id:terminal-add-btn");
@@ -212,8 +243,72 @@ describe("TerminalPane Wave 2B unit & headless contracts", () => {
 
     expect(app.shows("id:terminal-tab-9")).toBe(true);
     expect(app.shows("id:terminal-add-btn")).toBe(true);
-    expect(app.shows("id:terminal-shell-select")).toBe(true);
+    expect(app.shows("id:terminal-hide-btn")).toBe(true);
     await app.press("id:terminal-tab-close-9");
     expect(app.shows("id:terminal-tab-9")).toBe(false);
+  });
+
+  test("headless E2E: ⌘-clicking a terminal file link opens the file and increments editorFocusRequest to return focus to the editor", async () => {
+    const dir = `/tmp/aed-term-link-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    await runShTerm(
+      `rm -rf "${dir}" && mkdir -p "${dir}" && printf 'line1\\nline2 target\\nline3\\n' > "${dir}/notes.ts"`,
+    );
+    try {
+      const app = await open("../App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: dir } },
+      });
+
+      await app.waitFor("text:notes.ts");
+      // Open terminal, focus it, and ⌘-click notes.ts:2 via test channel
+      await app.keyboard.press("mod+j");
+      await app.waitFor("id:terminal-pane");
+      await app.host.send("aed.terminal.test", { type: "focus", focused: true });
+      await app.host.send("aed.terminal.test", { type: "link", text: "notes.ts:2" });
+
+      await app.waitFor("id:tab-select-notes.ts");
+      await app.waitFor("id:preview-editor");
+      await app.waitUntil(() => app.texts().some((t) => t.includes("Ln 2, Col 1")), {
+        timeout: 3000,
+      });
+
+      // Now focus terminal again while notes.ts is ALREADY active, and ⌘-click notes.ts:3.
+      // Because notes.ts is already the active tab, editorFocusRequest must return focus to the editor
+      // so mod+f opens FindBar (not swallowed by terminal) or editor receives keyboard input.
+      await app.host.send("aed.terminal.test", { type: "focus", focused: true });
+      await app.host.send("aed.terminal.test", { type: "link", text: "notes.ts:3" });
+      await app.waitUntil(() => app.texts().some((t) => t.includes("Ln 3, Col 1")), {
+        timeout: 3000,
+      });
+    } finally {
+      await runShTerm(`rm -rf "${dir}"`);
+    }
+  });
+
+  test("headless E2E: ignores legacy aed.shell storage, opens zsh by default, and hides shell switchers in both terminal bar and Preferences", async () => {
+    const app = await open("../App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      storage: { "aed.shell": "/bin/bash", "native-editor.shell": "/bin/sh" },
+    });
+
+    await app.keyboard.press("mod+j");
+    await app.waitFor("id:terminal-pane");
+    await app.waitUntil(() => app.texts().includes("zsh"), { timeout: 3000 });
+    expect(app.shows("id:terminal-shell-select")).toBe(false);
+
+    await app.press("id:terminal-add-btn");
+    await app.waitUntil(
+      () => app.texts().includes("1 · zsh") && app.texts().includes("2 · zsh"),
+      { timeout: 5000 },
+    );
+
+    await app.keyboard.press("mod+,");
+    await app.waitFor("id:font-settings-dialog");
+    expect(app.shows("id:shell-preset-bash")).toBe(false);
+    expect(app.shows("text:Terminal shell")).toBe(false);
   });
 });

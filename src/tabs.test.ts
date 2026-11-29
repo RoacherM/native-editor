@@ -3,7 +3,7 @@ import { describe, expect, test } from "nsh/test";
 import { classifyFile } from "./classify";
 import { saveInStore } from "./saving";
 import { applyTabLocation, createTabStore, toLoadedFileSnapshot } from "./tabs";
-import type { LoadedFile } from "./workspace";
+import { DiskConflictError, type LoadedFile } from "./workspace";
 
 function makeLoaded(
   filePath: string,
@@ -280,5 +280,60 @@ describe("L1.2 per-tab document & view session store (src/tabs.ts)", () => {
     expect(store.activePath()).toBe("/w/new-dir/guide.md");
     expect(store.openPaths()).toEqual(["/w/new-dir/guide.md", "/w/keep.ts"]);
     expect(store.getTab("/w/keep.ts")).toBe(untouched);
+  });
+
+  test("migrateRenamedTabs reclassifies language & mode when file extension changes", () => {
+    const store = createTabStore();
+    const tab = store.openTab(makeLoaded("/w/notes.txt", { relPath: "notes.txt" }));
+    expect(tab.doc.file().classification.language).toBe("plaintext");
+
+    store.migrateRenamedTabs([["/w/notes.txt", "/w/script.ts"]], "/w");
+    expect(tab.doc.file().classification.language).toBe("typescript");
+    expect(tab.doc.editorMounted()).toBe(true);
+
+    const mdTab = store.openTab(makeLoaded("/w/readme.txt", { relPath: "readme.txt" }));
+    store.migrateRenamedTabs([["/w/readme.txt", "/w/readme.md"]], "/w");
+    expect(mdTab.doc.file().classification.kind).toBe("markdown");
+
+    const csvTab = store.openTab(
+      makeLoaded("/w/raw.txt", { relPath: "raw.txt", text: "name,score\nalice,10\n" }),
+    );
+    expect(csvTab.doc.file().tableData).toBeNull();
+    store.migrateRenamedTabs([["/w/raw.txt", "/w/raw.csv"]], "/w");
+    expect(csvTab.doc.file().classification.kind).toBe("table");
+    expect(csvTab.doc.file().tableData?.columns.map((c) => c.title)).toEqual(["name", "score"]);
+    expect(csvTab.doc.file().tableData?.rows).toEqual([["alice", 10]]);
+  });
+
+  test("P0-2/P0-4: TabStore exposes getTabById/closeTabById, throws atomically on collision, and routes save conflict to diskStatus", async () => {
+    const store = createTabStore();
+    const tabA = store.openTab(makeLoaded("/w/a.ts", { relPath: "a.ts", text: "a1" }));
+    const tabB = store.openTab(makeLoaded("/w/b.ts", { relPath: "b.ts", text: "b1" }), { activate: false });
+    store.updateTabBufferText("/w/a.ts", "a2");
+
+    expect(store.getTabById(tabA.id)).toBe(tabA);
+    expect(store.getTabById("tab-does-not-exist")).toBeUndefined();
+
+    // Migrating onto an already-open path must throw BEFORE mutating any tab or map.
+    expect(() => store.migrateRenamedTabs([["/w/a.ts", "/w/b.ts"]], "/w")).toThrow();
+    expect(store.getTab("/w/a.ts")).toBe(tabA);
+    expect(store.getTab("/w/b.ts")).toBe(tabB);
+    expect(tabA.path()).toBe("/w/a.ts");
+    expect(store.activePath()).toBe("/w/a.ts");
+
+    // DiskConflictError during saveInStore moves tab.doc.diskStatus to "conflict" with null saveError.
+    const outcome = await saveInStore(store.fileStore, "/w/a.ts", async () => {
+      throw new DiskConflictError();
+    });
+    expect(outcome).toBe("failed");
+    expect(tabA.doc.diskStatus()).toBe("conflict");
+    expect(tabA.doc.saveError()).toBeNull();
+    expect(tabA.doc.dirty()).toBe(true);
+    expect(tabA.doc.text()).toBe("a2");
+
+    // closeTabById closes the requested tab regardless of later path updates.
+    store.closeTabById(tabB.id);
+    expect(store.getTabById(tabB.id)).toBeUndefined();
+    expect(store.openPaths()).toEqual(["/w/a.ts"]);
   });
 });
