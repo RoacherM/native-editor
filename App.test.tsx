@@ -55,6 +55,7 @@ import {
   activeWindow,
   askEachWindowThenQuit,
   batchArrivals,
+  queueRuns,
   editorWindows,
   nextWindowId,
   noteWindowFocus,
@@ -1386,18 +1387,75 @@ describe("quit guard (I-016)", () => {
     expect(nextWindowId()).toBe(`aed-${Number(first.slice(4)) + 1}`);
   });
 
-  test("files that arrive one by one within the batch window open as one batch", () => {
-    const timers: (() => void)[] = [];
+  test("files that arrive one by one open as one batch once none came for the quiet time, or at the deadline", () => {
+    // A fake clock: `schedule` keeps each timer with its due time, `advance` runs the due ones.
+    let now = 0;
+    let timers: { at: number; run: () => void; id: number }[] = [];
+    let nextId = 0;
+    const clock = {
+      now: () => now,
+      schedule: (run: () => void, ms: number) => {
+        nextId += 1;
+        timers.push({ at: now + ms, run, id: nextId });
+        return nextId;
+      },
+      cancel: (id: unknown) => {
+        timers = timers.filter((t) => t.id !== id);
+      },
+    };
+    const advance = (ms: number) => {
+      now += ms;
+      for (const t of timers.filter((x) => x.at <= now)) {
+        timers = timers.filter((x) => x !== t);
+        t.run();
+      }
+    };
     const batches: string[][] = [];
-    const arrive = batchArrivals<string>(120, (b) => batches.push(b), (run) => timers.push(run));
+    const arrive = batchArrivals<string>({ quietMs: 120, maxMs: 1000 }, (b) => batches.push(b), clock);
     arrive(["/a"]);
-    arrive(["/b", "/c"]);
-    expect(timers.length).toBe(1);
-    timers.shift()!();
+    advance(100);
+    arrive(["/b", "/c"]); // 100 ms after the first: the quiet time starts again
+    advance(100);
+    expect(batches).toEqual([]);
+    advance(20);
     expect(batches).toEqual([["/a", "/b", "/c"]]);
-    arrive(["/d"]);
-    timers.shift()!();
-    expect(batches).toEqual([["/a", "/b", "/c"], ["/d"]]);
+    // A long selection that keeps arriving (one every 100 ms) still opens by the deadline:
+    // f0 at 0 ms … f9 at 900 ms; the batch closes at 1000 ms, f10 and f11 make the next one.
+    for (let i = 0; i < 12; i += 1) {
+      arrive([`/f${i}`]);
+      advance(100);
+    }
+    expect(batches.length).toBe(2);
+    expect(batches[1]).toEqual(Array.from({ length: 10 }, (_, i) => `/f${i}`));
+    advance(120);
+    expect(batches[2]).toEqual(["/f10", "/f11"]);
+  });
+
+  test("external opens run one after another, in the order they came", async () => {
+    const log: string[] = [];
+    const gates: (() => void)[] = [];
+    const run = queueRuns();
+    const first = run(async () => {
+      log.push("first starts");
+      await new Promise<void>((resolve) => gates.push(resolve));
+      log.push("first ends");
+    });
+    const second = run(async () => {
+      log.push("second starts");
+    });
+    const third = run(async () => {
+      throw new Error("third fails");
+    });
+    const fourth = run(async () => {
+      log.push("fourth starts");
+    });
+    await Promise.resolve();
+    expect(log).toEqual(["first starts"]);
+    gates[0]();
+    const thirdError = third.then(() => "resolved", (err: Error) => err.message);
+    await Promise.all([first, second, thirdError, fourth]);
+    expect(log).toEqual(["first starts", "first ends", "second starts", "fourth starts"]);
+    expect(await thirdError).toBe("third fails");
   });
 
   test("a quit asks each window with unsaved tabs in turn, and any Cancel cancels it", () => {

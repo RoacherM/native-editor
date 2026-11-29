@@ -19,12 +19,16 @@ import {
   batchArrivals,
   editorWindows,
   nextWindowId,
+  queueRuns,
   type AppShell,
 } from "./src/windows";
 import { launchFromHostParams, parseOpenLink } from "./src/workspace";
 
-/** How long after one opened file the next still belongs to its batch (Finder sends them one by one). */
-const OPEN_BATCH_MS = 120;
+/**
+ * How long after the last opened file the next still belongs to its batch
+ * (Finder sends them one by one), and the longest a batch waits.
+ */
+const OPEN_BATCH = { quietMs: 120, maxMs: 1000 };
 
 /** The Settings window: one for the app, its title bar the app's own. */
 const SETTINGS_WINDOW_OPTIONS = {
@@ -45,6 +49,8 @@ const SETTINGS_WINDOW_OPTIONS = {
  * would leave an empty one behind it (DESIGN.md 踩坑 16).
  */
 function App(): JSX.Element {
+  // External opens one at a time: each picks its window from what the one before left.
+  const inTurn = queueRuns();
   const app: AppShell = {
     withActive: (fn) => {
       const w = activeWindow(focusedWindow()?.id ?? null);
@@ -73,12 +79,12 @@ function App(): JSX.Element {
     Application.setQuitRequestOptions({ system: true });
     Application.on("quitRequest", app.quit);
     // One event per file reaches Aed for what Finder opened together: they are one batch.
-    const openBatch = batchArrivals<string>(OPEN_BATCH_MS, (paths) => void openFromOutside(app, paths, "open"));
+    const openBatch = batchArrivals<string>(OPEN_BATCH, (paths) => void inTurn(() => openFromOutside(app, paths, "open")));
     Application.on("openFiles", ({ paths }) => openBatch(paths));
   }
   UrlScheme.on("open", ({ url }) => {
     const refs = parseOpenLink(url);
-    if (refs) void openFromOutside(app, refs, "refuse");
+    if (refs) void inTurn(() => openFromOutside(app, refs, "refuse"));
   });
   setupApplicationMenu(app);
   cleanup(bindAppShortcuts(app));

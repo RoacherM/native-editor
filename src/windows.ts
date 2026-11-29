@@ -151,27 +151,67 @@ export function askEachWindowThenQuit(
   ask(0);
 }
 
+/** Timers for `batchArrivals`; tests give a fake clock. */
+export interface BatchClock {
+  now: () => number;
+  schedule: (run: () => void, ms: number) => unknown;
+  cancel: (handle: unknown) => void;
+}
+
+const SYSTEM_CLOCK: BatchClock = {
+  now: () => Date.now(),
+  schedule: (run, ms) => setTimeout(run, ms),
+  cancel: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 /**
- * Collect what arrives within `windowMs` into one batch: macOS hands the files
- * Finder opens together (a multi-selection, a drop on the Dock icon) one
- * `openFiles` event each, and one batch opens in one window (I-007).
+ * Collect what arrives into one batch: macOS hands the files Finder opens
+ * together (a multi-selection, a drop on the Dock icon) one `openFiles` event
+ * each, and one batch opens in one window (I-007). The batch closes once
+ * nothing more came for `quietMs`, or `maxMs` after its first item, so a long
+ * selection that keeps arriving still opens.
  */
 export function batchArrivals<T>(
-  windowMs: number,
+  timing: { quietMs: number; maxMs: number },
   flush: (items: T[]) => void,
-  schedule: (run: () => void, ms: number) => unknown = setTimeout
+  clock: BatchClock = SYSTEM_CLOCK
 ): (items: readonly T[]) => void {
   let pending: T[] | null = null;
+  let startedAt = 0;
+  let timer: unknown = null;
+  const close = () => {
+    const batch = pending ?? [];
+    pending = null;
+    timer = null;
+    flush(batch);
+  };
   return (items) => {
-    if (pending) {
-      pending.push(...items);
-      return;
+    if (pending) pending.push(...items);
+    else {
+      pending = [...items];
+      startedAt = clock.now();
     }
-    pending = [...items];
-    schedule(() => {
-      const batch = pending ?? [];
-      pending = null;
-      flush(batch);
-    }, windowMs);
+    if (timer !== null) clock.cancel(timer);
+    const left = startedAt + timing.maxMs - clock.now();
+    timer = clock.schedule(close, Math.max(0, Math.min(timing.quietMs, left)));
+  };
+}
+
+/**
+ * Run tasks one after another, in the order they were given; each call's
+ * promise settles with its own task (one that throws does not stop the next).
+ * External opens go through this: two at once would both pick the window that
+ * shows nothing, and the later one's folder would be cleared by the earlier
+ * one's file.
+ */
+export function queueRuns(): (task: () => Promise<void>) => Promise<void> {
+  let tail: Promise<void> = Promise.resolve();
+  return (task) => {
+    const run = tail.then(task);
+    tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   };
 }
