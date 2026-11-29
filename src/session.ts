@@ -209,3 +209,24 @@ export function serialize(task: () => Promise<void>): () => Promise<void> {
   };
   return run;
 }
+
+/**
+ * Scans where only the newest, of the folder open now, lands: each call scans
+ * `root` and hands the result to `land`, unless a newer scan started meanwhile
+ * or the window's folder (`currentRoot`) is another by the time it ends. A
+ * slow scan of the folder before never replaces the tree of the folder open
+ * now (I-017).
+ */
+export function latestScans<T>(
+  scan: (root: string) => Promise<T>,
+  currentRoot: () => string,
+  land: (scanned: T) => void
+): () => Promise<void> {
+  let generation = 0;
+  return async () => {
+    const mine = ++generation;
+    const root = currentRoot();
+    const scanned = await scan(root);
+    if (mine === generation && root === currentRoot()) land(scanned);
+  };
+}

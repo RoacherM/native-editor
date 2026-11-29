@@ -30,6 +30,7 @@ import {
 import { describeFailure } from "../saving";
 import {
   decideGuard,
+  latestScans,
   deriveEditorSurface,
   deriveWindowMode,
   externalOpenKeepsTree,
@@ -130,18 +131,11 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   const openError = signal<string | null>(null);
 
   const openPaths: OpenPathState = { openTabs, activeFilePath, selectedPath, expandedIds, loadedFiles };
-  // Only the newest scan of the folder open now lands: a slow scan of the folder
-  // before (or an older scan of this one) is dropped when it ends.
-  let scanGeneration = 0;
-  const refresh = async () => {
-    const generation = ++scanGeneration;
-    const root = workspaceRoot();
-    const scanned = await scanWorkspace(root);
-    if (generation !== scanGeneration || root !== workspaceRoot()) return;
+  const refresh = latestScans(scanWorkspace, workspaceRoot, (scanned) => {
     followRenames(openPaths, snapshot(), scanned);
     snapshot.set(scanned);
     void warmWorkspaceFiles(scanned);
-  };
+  });
 
   const resetWorkspaceState = (nextRoot: string) => {
     workspaceRoot.set(nextRoot);

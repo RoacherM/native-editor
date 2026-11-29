@@ -16,6 +16,7 @@ import {
 } from "./src/mermaid";
 import {
   decideGuard,
+  latestScans,
   deriveEditorSurface,
   deriveWindowMode,
   externalOpenKeepsTree,
@@ -52,15 +53,11 @@ import {
   type LoadedFile,
 } from "./src/workspace";
 import {
-  activeWindow,
-  createQuit,
   batchArrivals,
-  queueRuns,
-  editorWindows,
-  nextWindowId,
-  noteWindowFocus,
+  createQuit,
+  createWindowRegistry,
   planExternalOpen,
-  registerWindow,
+  queueRuns,
   type AppActions,
   type EditorWindowHandle,
 } from "./src/windows";
@@ -1369,22 +1366,23 @@ describe("quit guard (I-016)", () => {
     });
     const a = handle("t-a");
     const b = handle("t-b");
-    const removeA = registerWindow(a);
-    const removeB = registerWindow(b);
-    expect(editorWindows().map((w) => w.id)).toEqual(["t-a", "t-b"]);
-    expect(activeWindow(null)?.id).toBe("t-b");
-    expect(activeWindow("main")?.id).toBe("t-b"); // a window Aed did not register
-    noteWindowFocus("t-a");
-    expect(activeWindow(null)?.id).toBe("t-a");
-    expect(activeWindow("t-b")?.id).toBe("t-b");
+    // A registry of the test's own: the app's (`registerWindow`, …) is left alone.
+    const reg = createWindowRegistry();
+    const removeA = reg.register(a);
+    const removeB = reg.register(b);
+    expect(reg.windows().map((w) => w.id)).toEqual(["t-a", "t-b"]);
+    expect(reg.active(null)?.id).toBe("t-b");
+    expect(reg.active("settings")?.id).toBe("t-b"); // a window that is not an editor window
+    reg.noteFocus("t-a");
+    expect(reg.active(null)?.id).toBe("t-a");
+    expect(reg.active("t-b")?.id).toBe("t-b");
     removeA();
-    expect(editorWindows().map((w) => w.id)).toEqual(["t-b"]);
-    expect(activeWindow(null)?.id).toBe("t-b");
+    expect(reg.windows().map((w) => w.id)).toEqual(["t-b"]);
+    expect(reg.active(null)?.id).toBe("t-b");
     removeB();
-    expect(activeWindow(null)).toBe(undefined);
-    const first = nextWindowId();
-    expect(first).toMatch(/^aed-\d+$/);
-    expect(nextWindowId()).toBe(`aed-${Number(first.slice(4)) + 1}`);
+    expect(reg.active(null)).toBe(undefined);
+    expect(reg.nextId()).toBe("aed-2");
+    expect(reg.nextId()).toBe("aed-3");
   });
 
   test("files that arrive one by one open as one batch once none came for the quiet time, or at the deadline", () => {
@@ -2439,29 +2437,28 @@ describe("races and silent failures (I-017)", () => {
   });
 
   test("a slow scan of the folder before never replaces the tree of the folder open now", async () => {
-    // `git status` waits ~4 s on the fsmonitor hook: the scan of this folder ends last.
-    const { dir, remove } = await makeScratch((d) => [
-      `printf 'X\\n' > ${d}/OLD_ONLY.txt`,
-      `git -C ${d} init -q`,
-      `git -C ${d} config core.fsmonitor 'sleep 2; false'`,
-    ]);
-    try {
-      const app = await open("./App.tsx", {
-        platform: "macos",
-        width: 1280,
-        height: 800,
-        host: { params: { workspaceRoot: FIXTURE_ROOT } },
-      });
-      await app.waitFor("text:main.ts");
-      await app.dropFiles("id:app-root", [`file://${dir}`]);
-      await app.dropFiles("id:app-root", [`file://${FIXTURE_ROOT}`]);
-      await app.waitFor("text:main.ts");
-      await app.wait(5000);
-      expect(app.shows("text:main.ts")).toBe(true);
-      expect(app.shows("text:OLD_ONLY.txt")).toBe(false);
-    } finally {
-      await remove();
-    }
+    const pending: Record<string, (value: string) => void> = {};
+    const scan = (root: string) => new Promise<string>((resolve) => (pending[root] = resolve));
+    let root = "/old";
+    const landed: string[] = [];
+    const refresh = latestScans(scan, () => root, (tree) => landed.push(tree));
+    const slowOld = refresh();
+    root = "/new"; // the window switched folders while /old was being scanned
+    const fresh = refresh();
+    pending["/new"]("tree of /new");
+    await fresh;
+    pending["/old"]("tree of /old");
+    await slowOld;
+    expect(landed).toEqual(["tree of /new"]);
+    // Of two scans of the same folder, the older one ending last does not land either.
+    const older = refresh();
+    const resolveOlder = pending["/new"];
+    const newer = refresh();
+    pending["/new"]("newer");
+    await newer;
+    resolveOlder("older");
+    await older;
+    expect(landed).toEqual(["tree of /new", "newer"]);
   });
 
   test("only the newest Mermaid render lands, and each new render shows loading first", async () => {

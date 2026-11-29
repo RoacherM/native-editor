@@ -59,45 +59,57 @@ export interface AppShell {
   quit: () => void;
 }
 
-const handles = signal<readonly EditorWindowHandle[]>([]);
-let lastActiveId: string | null = null;
-
-/** The open editor windows, in the order they opened. */
-export const editorWindows: Accessor<readonly EditorWindowHandle[]> = handles;
-
-/** Add a window; the function returned removes it (when it closes). */
-export function registerWindow(handle: EditorWindowHandle): () => void {
-  handles.set([...handles(), handle]);
-  // A closed window's id may stay as `lastActiveId`: `activeWindow` only takes open ones.
-  return () => handles.set(handles().filter((h) => h !== handle));
+/** The open editor windows and which one the menu acts on. */
+export interface WindowRegistry {
+  /** The open editor windows, in the order they opened. */
+  windows: Accessor<readonly EditorWindowHandle[]>;
+  /** Add a window; the function returned removes it (when it closes). */
+  register: (handle: EditorWindowHandle) => () => void;
+  /** The window took the keyboard focus: menu items act on it until another does. */
+  noteFocus: (id: string) => void;
+  /**
+   * The window a menu item or shortcut acts on: the focused one, else the one
+   * focused last, else the newest. Only registered windows count (Settings,
+   * the gallery and headless runs' host window are not editor windows).
+   */
+  active: (focusedId: string | null) => EditorWindowHandle | undefined;
+  /** A new window's id: `aed-2`, `aed-3`, … (the first window is the app's `"main"`). */
+  nextId: () => string;
 }
 
-/** The window took the keyboard focus: menu items act on it until another does. */
-export function noteWindowFocus(id: string): void {
-  lastActiveId = id;
+/** A registry of its own (the app keeps one, `APP_WINDOWS`; a test makes its own). */
+export function createWindowRegistry(): WindowRegistry {
+  const handles = signal<readonly EditorWindowHandle[]>([]);
+  let lastActiveId: string | null = null;
+  let windowCount = 1;
+  return {
+    windows: handles,
+    register: (handle) => {
+      handles.set([...handles(), handle]);
+      // A closed window's id may stay as `lastActiveId`: `active` only takes open ones.
+      return () => handles.set(handles().filter((h) => h !== handle));
+    },
+    noteFocus: (id) => {
+      lastActiveId = id;
+    },
+    active: (focusedId) => {
+      const open = handles();
+      return open.find((h) => h.id === focusedId) ?? open.find((h) => h.id === lastActiveId) ?? open.at(-1);
+    },
+    nextId: () => {
+      windowCount += 1;
+      return `aed-${windowCount}`;
+    },
+  };
 }
 
-/**
- * The window a menu item or shortcut acts on: the focused one, else the one
- * focused last, else the newest. Only Aed's own windows count (headless runs
- * keep a host window `"main"` that `focusedWindow()` may name).
- */
-export function activeWindow(focusedId: string | null): EditorWindowHandle | undefined {
-  const open = handles();
-  return (
-    open.find((h) => h.id === focusedId) ??
-    open.find((h) => h.id === lastActiveId) ??
-    open.at(-1)
-  );
-}
-
-let windowCount = 1;
-
-/** A new window's id: `aed-2`, `aed-3`, … (the first window is the app's `"main"`). */
-export function nextWindowId(): string {
-  windowCount += 1;
-  return `aed-${windowCount}`;
-}
+/** The app's windows. */
+const APP_WINDOWS = createWindowRegistry();
+export const editorWindows = APP_WINDOWS.windows;
+export const registerWindow = APP_WINDOWS.register;
+export const noteWindowFocus = APP_WINDOWS.noteFocus;
+export const activeWindow = APP_WINDOWS.active;
+export const nextWindowId = APP_WINDOWS.nextId;
 
 /** One target an external open names, already checked on disk. */
 export type ExternalTarget = { kind: "folder"; path: string } | { kind: "file"; ref: string };
