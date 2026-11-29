@@ -1,7 +1,7 @@
 // Aed's preferences: one set for every window, kept in Storage (DESIGN.md「术语与边界」).
 // Each signal has one owner, this module; windows read the accessors and change
 // them through the setters, so a theme picked in one window shows in all.
-import { colorScheme, computed, setColorScheme, setTheme, signal, Storage, type Accessor } from "nsh";
+import { colorScheme, computed, setColorScheme, setTheme, signal, Storage, type Accessor, type Signal } from "nsh";
 import { discoverTerminalEnvironment, type ShellProfile } from "./TerminalPane";
 import { DEFAULT_THEME_ID, getThemeById, isKnownThemeId, THEME_CHOICES, type EditorTheme } from "./themes";
 import { nshThemeFor, schemeFor } from "./ui/theme";
@@ -43,10 +43,15 @@ async function getStorageWithFallback(name: string): Promise<string | null> {
   return Storage.getItem(`native-editor.${name}`);
 }
 
-export function setFontFamily(next: string): void {
-  fontFamilySignal.set(next);
-  Storage.setItem("aed.fontFamily", next);
+/** A setter that shows `next` at once and saves it under `key`. */
+function savedSetting(value: Signal<string>, key: string): (next: string) => void {
+  return (next) => {
+    value.set(next);
+    Storage.setItem(key, next);
+  };
 }
+
+export const setFontFamily = savedSetting(fontFamilySignal, "aed.fontFamily");
 
 export function adjustFontSize(delta: number): void {
   const clamped = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, fontSizeSignal() + delta));
@@ -78,10 +83,7 @@ export function cycleTheme(): void {
   selectTheme(THEME_CHOICES[(idx + 1) % THEME_CHOICES.length].id);
 }
 
-export function setDefaultShell(next: string): void {
-  defaultShellSignal.set(next);
-  Storage.setItem("aed.shell", next);
-}
+export const setDefaultShell = savedSetting(defaultShellSignal, "aed.shell");
 
 /** The saved Recent list; anything that is not a list of non-empty strings reads as none. */
 export function parseRecentWorkspaces(raw: string | null): string[] {

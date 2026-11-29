@@ -131,7 +131,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   const openError = signal<string | null>(null);
 
   const openPaths: OpenPathState = { openTabs, activeFilePath, selectedPath, expandedIds, loadedFiles };
-  const refresh = latestScans(scanWorkspace, workspaceRoot, (scanned) => {
+  const refresh = latestScans((root) => scanWorkspace(root, snapshot()), workspaceRoot, (scanned) => {
     followRenames(openPaths, snapshot(), scanned);
     snapshot.set(scanned);
     void warmWorkspaceFiles(scanned);

@@ -211,6 +211,8 @@ export function createWorkspaceDiskCheck(opts: {
       const gitStatusMap = await readGitStatus(root);
       const current = opts.snapshot();
       if (opts.workspaceRoot() !== root || current.root !== root) return;
+      // git could not tell (a timeout, a folder runGit refuses): the badges shown stay.
+      if (gitStatusMap === null) return;
       if (!sameGitStatus(gitStatusMap, current.gitStatusMap)) {
         opts.snapshot.set(withGitStatus(current, gitStatusMap));
       }

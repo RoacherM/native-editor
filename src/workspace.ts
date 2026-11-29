@@ -585,34 +585,46 @@ async function runGit(args: string[], cwd: string): Promise<{ stdout: string }> 
   return process.run("git", [...gitOverridesFor(keys), ...args], { cwd });
 }
 
-/** Run `git status --porcelain=v1 -z -uall`; an empty map outside a repository. */
-export async function readGitStatus(root: string): Promise<Record<string, GitStatusCode>> {
+/**
+ * `git status --porcelain=v1 -z -uall`: an empty map outside a repository
+ * (git exits non-zero with no output; `process.run` resolves). Null when git
+ * could not tell: it is missing, it timed out, or `runGit` refused the folder.
+ * Unknown is not "nothing changed": the caller keeps what it showed.
+ */
+export async function readGitStatus(root: string): Promise<Record<string, GitStatusCode> | null> {
   try {
     const result = await runGit(["status", "--porcelain=v1", "-z", "-uall"], root);
     return parseGitStatus(result.stdout);
-  } catch {
-    return {};
+  } catch (err) {
+    console.warn(`git status in ${root}: ${String(err)}`);
+    return null;
   }
 }
 
-/** The current branch name, or "" outside a repository. */
-async function readGitBranch(root: string): Promise<string> {
+/** The current branch name ("" outside a repository); null when git could not tell (`readGitStatus`). */
+async function readGitBranch(root: string): Promise<string | null> {
   try {
     const result = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], root);
     return result.stdout.trim();
-  } catch {
-    return "";
+  } catch (err) {
+    console.warn(`git rev-parse in ${root}: ${String(err)}`);
+    return null;
   }
 }
 
-/** Scan workspace directory, git branch, and git status (-z). */
-export async function scanWorkspace(root: string): Promise<WorkspaceSnapshot> {
+/**
+ * Scan workspace directory, git branch, and git status (-z). `shown` is what
+ * the window shows now: when git cannot tell (`readGitStatus` null) and it is
+ * of the same folder, its branch and badges stay; a new folder starts without.
+ */
+export async function scanWorkspace(root: string, shown: WorkspaceSnapshot): Promise<WorkspaceSnapshot> {
   if (!root || root.trim().length === 0) return emptySnapshot();
   const [gitStatusMap, branch, listing] = await Promise.all([
     readGitStatus(root),
     readGitBranch(root),
     scanDirectory(root, root),
   ]);
+  const known = shown.root === root ? shown : emptySnapshot();
   const unlisted = listing.notice === FOLDER_NOTICES.unreadable;
   const rootNotice = !unlisted
     ? null
@@ -622,12 +634,12 @@ export async function scanWorkspace(root: string): Promise<WorkspaceSnapshot> {
   const base: WorkspaceSnapshot = {
     ...emptySnapshot(),
     root,
-    branch,
+    branch: branch ?? known.branch,
     entries: listing.entries,
     treeItemsAll: unlisted ? [] : toTreeItems(root, listing.entries, listing.notice),
     rootNotice,
   };
-  return withGitStatus(base, gitStatusMap);
+  return withGitStatus(base, gitStatusMap ?? known.gitStatusMap);
 }
 
 /** `snapshot` with a new git status: the badges, the Changed list and quick open follow it. */
@@ -725,21 +737,18 @@ export function relocateFile(file: LoadedFile, filePath: string, root: string): 
   return { ...file, path: filePath, name: path.basename(filePath), relPath: relativePath(root, filePath) };
 }
 
-/** Fetch git diff patch for a specific file (staged + unstaged vs HEAD, or unstaged). */
+/**
+ * The git diff of a file: staged and unstaged against HEAD, else (a new
+ * repository without HEAD: git exits non-zero with no output, `process.run`
+ * resolves) the unstaged diff. Throws when git could not run, so the tab says
+ * why it cannot open instead of showing an empty diff.
+ */
 export async function getFileDiffPatch(filePath: string, root: string): Promise<string> {
   const cwd = execCwd(root || path.dirname(filePath));
-  try {
-    const headDiff = await runGit(["diff", "--no-ext-diff", "HEAD", "--", filePath], cwd);
-    if (headDiff.stdout.trim().length > 0) return headDiff.stdout;
-  } catch {
-    // HEAD may not exist yet; fall through to unstaged diff
-  }
-  try {
-    const unstaged = await runGit(["diff", "--no-ext-diff", "--", filePath], cwd);
-    return unstaged.stdout;
-  } catch {
-    return "";
-  }
+  const headDiff = await runGit(["diff", "--no-ext-diff", "HEAD", "--", filePath], cwd);
+  if (headDiff.stdout.trim().length > 0) return headDiff.stdout;
+  const unstaged = await runGit(["diff", "--no-ext-diff", "--", filePath], cwd);
+  return unstaged.stdout;
 }
 
 /** The preview source URL for an image, video, or audio file, or null for other kinds. */

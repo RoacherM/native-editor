@@ -1740,6 +1740,28 @@ describe("workspace follows the disk (I-014)", () => {
     );
   });
 
+  test("a git status that fails keeps the Changed list it had, not an empty one", async () => {
+    const git = (dir: string) => `git -C ${dir} -c user.name=t -c user.email=t@t`;
+    await withScratch(
+      { "note.txt": "NOTE_V1" },
+      async ({ app, dir, run }) => {
+        await app.press("id:sidebar-filter-changed");
+        await shown(app, "other.txt");
+        // A key `-c` cannot override (`=` in its name): Aed runs no git in this folder from now on.
+        await run(`printf '[filter "a=b"]\\n\\tclean = cat\\n' >> ${dir}/.git/config`);
+        await new Promise((resolve) => setTimeout(resolve, 4500)); // past two polls (WORKSPACE_POLL_MS = 2000)
+        expect(showsText(app, "other.txt")).toBe(true);
+      },
+      (dir) => [
+        `printf 'o\\n' > ${dir}/other.txt`,
+        `${git(dir)} init -q`,
+        `${git(dir)} add .`,
+        `${git(dir)} commit -qm init`,
+        `printf 'more\\n' >> ${dir}/other.txt`,
+      ]
+    );
+  });
+
   test("an unreadable folder is shown as unreadable, not empty", async () => {
     await withScratch(
       { "note.txt": "NOTE_V1" },

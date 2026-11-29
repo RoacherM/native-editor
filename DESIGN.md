@@ -24,6 +24,8 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 
 打开的文件夹可能来自任何地方，它的 `.git/config` 能让 `git status` 跑 `core.fsmonitor` 钩子或 `filter.<名>.clean`，让 `git diff` 跑 `diff.<名>.textconv` / 外部 diff。Aed 每次跑 git（含 `rev-parse` 取分支）前先读这个文件夹带来的配置（`git config --show-scope --includes -z --name-only --get-regexp`，只读不执行；`--includes` 跟随 `.git/config` 里的 `include.path` / `includeIf`，被包含的文件算 `local`；`extensions.worktreeConfig` 打开时 `config.worktree` 是 `worktree`，两种 scope 都算这个文件夹的，`global` / `system` 不算），把这些键用 `-c` 换成无害值（`core.fsmonitor=false`、`…=cat`、`process=` 空），diff 再加 `--no-ext-diff`（`src/workspace.ts` `runGit` / `gitOverridesFor`）。用户自己全局配置里的命令（Git LFS 的 filter）不动，所以 LFS 仓库照常。没有用 `--attr-source`：macOS 14 + Xcode 15 自带的 git 2.39 不支持，而且会让 LFS 文件全显示为已改。键名里有 `=` 或换行（`[filter "a=b"]`）时 `-c` 会在第一个 `=` 处切错，盖不住，这个文件夹就不跑 git（`repoCommandKeys` 返回 `null`，文件树照常、没有 git 徽章）。`App.test.tsx` › a folder's git config cannot make Aed run its commands 用一个配了这四种命令的仓库锁住；git config the folder pulls in by include.path or keeps per worktree runs nothing either 锁住包含文件与 worktree 配置（第 6 条独立审查发现，2026-11-29）。
 
+git 跑不成（没装、超时、`runGit` 拒绝这个文件夹）和「没有改动」分开：`process.run` 只在启动失败、超时时 reject，非零退出照常 resolve（不是仓库时 `git status` 输出为空，就是空 Map）；真失败时 `readGitStatus` / `readGitBranch` 返回 `null` 并 `console.warn`，磁盘检查与重扫（`scanWorkspace(root, shown)`）都保留当前显示的同一文件夹的分支与徽章，新文件夹从空开始；`getFileDiffPatch` 直接抛错，Tab 显示 `open-error-banner` 而不是空 diff（`App.test.tsx` › a git status that fails keeps the Changed list it had, not an empty one）。
+
 `python3`（PTY 桥、读大文件开头）一律带 `-I`：不带时 `-c` 把当前目录放进 `sys.path[0]`，终端在打开的文件夹里启动，文件夹里的 `base64.py` 等会被桥 `import` 执行（`App.test.tsx` › python3 never imports a module from the folder the terminal starts in）。
 
 ### 网络与网页权限（`nsh.json` `capabilities.network` / `webview`，I-018）
