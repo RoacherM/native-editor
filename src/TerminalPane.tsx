@@ -11,15 +11,13 @@ import {
   host,
   keymap,
   openUrl,
-  Scroll,
   signal,
   Text,
   untracked,
   View,
   WebView,
 } from "nsh";
-import { Button, Select, type SelectItem } from "nsh/base";
-import { Icon } from "./icons";
+import { DocumentTabs, IconButton, Select, type SelectItem } from "./ui";
 import {
   binaryStringBytes,
   buildTerminalOptions,
@@ -582,104 +580,6 @@ function resolveShellByPath(
   return { name: path.basename(targetPath) || "shell", path: targetPath };
 }
 
-function TermTabChip(props: {
-  tab: Accessor<TermTab>;
-  activeId: Accessor<number>;
-  theme: Accessor<EditorTheme>;
-  onSelect: (id: number) => void;
-  onClose: (id: number) => void;
-}): JSX.Element {
-  const isActive = computed(() => props.tab().id === props.activeId());
-  return (
-    <View
-      style={{
-        backgroundColor: isActive()
-          ? props.theme().ui.background
-          : "transparent",
-      }}
-      class="h-8 px-3 flex-row items-center gap-2 shrink-0 select-none"
-    >
-      <If when={isActive()}>
-        <View
-          style={{ backgroundColor: props.theme().ui.accent }}
-          class="absolute left-0 right-0 top-0 h-[2px]"
-        />
-      </If>
-      <View onPress={() => props.onSelect(props.tab().id)} role="button">
-        <Text
-          style={{
-            color: isActive()
-              ? props.theme().ui.foreground
-              : props.theme().ui.mutedForeground,
-          }}
-          class={`text-xs font-mono ${
-            isActive() ? "font-medium" : "font-normal"
-          }`}
-        >
-          {props.tab().title()}
-        </Text>
-      </View>
-      <View
-        onPress={() => props.onClose(props.tab().id)}
-        role="button"
-        class="h-4 w-4 items-center justify-center rounded"
-      >
-        <Icon
-          name="close"
-          size={10}
-          tint={() => props.theme().ui.mutedForeground}
-        />
-      </View>
-    </View>
-  );
-}
-
-function ShellSelectOptionRow(props: {
-  value: string;
-  title: string;
-  selected: boolean;
-  theme: Accessor<EditorTheme>;
-}): JSX.Element {
-  const shellName = props.value.split("/").pop() || props.title;
-  return (
-    <View
-      testID={`shell-option-${shellName}`}
-      style={{
-        backgroundColor: props.selected
-          ? props.theme().ui.selection
-          : "transparent",
-      }}
-      class="h-7 px-3 rounded flex-row items-center justify-between gap-2 select-none"
-    >
-      <View class="flex-row items-center gap-2 min-w-0 flex-1">
-        <Text
-          style={{ color: props.theme().ui.foreground }}
-          class={`text-xs font-mono shrink-0 ${
-            props.selected ? "font-medium" : "font-normal"
-          }`}
-        >
-          {shellName}
-        </Text>
-        <Text
-          style={{ color: props.theme().ui.mutedForeground }}
-          class="text-[11px] font-mono truncate"
-        >
-          {props.value}
-        </Text>
-      </View>
-      <View class="w-4 items-center justify-center shrink-0">
-        <If when={props.selected}>
-          <Icon
-            name="check"
-            size={12}
-            tint={() => props.theme().ui.accent}
-          />
-        </If>
-      </View>
-    </View>
-  );
-}
-
 /** The terminal WebView: its ref, and whether the injected runtime said `ready`. */
 interface TerminalPage {
   view: WebViewRef | null;
@@ -906,80 +806,47 @@ function terminalFont(props: TerminalPaneProps, cfg: GhosttyConfig): { fontFamil
   return { fontFamily: family, fontSize: size };
 }
 
-/** Tabs, the new-tab button and the shell dropdown. */
+/** The panel's header: its shell tabs, a new tab, and the shell of the tab shown. */
 function TerminalToolbar(props: {
   model: TerminalModel;
-  theme: Accessor<EditorTheme>;
   activeTab: Accessor<TermTab>;
   shellItems: Accessor<SelectItem[]>;
   onPick: (shellPath: string | undefined) => void;
 }): JSX.Element {
+  const tabs = computed(() =>
+    props.model.tabs().map((tab) => ({ id: String(tab.id), label: tab.title(), icon: "terminal" as const, dirty: false }))
+  );
   return (
-    <View
-      style={{ backgroundColor: props.theme().ui.sidebar }}
-      class="h-8 pr-3 flex-row items-center justify-between gap-2 shrink-0 select-none"
-    >
-      <View class="flex-1 flex-row items-center gap-1 min-w-0 overflow-hidden">
-        <Scroll horizontal class="flex-initial">
-          <View class="flex-row items-stretch h-8">
-            <Each of={props.model.tabs()} key={(tab) => tab.id}>
-              {(tab) => (
-                <TermTabChip
-                  tab={tab}
-                  activeId={props.model.activeId}
-                  theme={props.theme}
-                  onSelect={(id) => {
-                    props.model.activeId.set(id);
-                    focusTerminal(props.model);
-                  }}
-                  onClose={(id) => closeTab(props.model, id)}
-                />
-              )}
-            </Each>
-          </View>
-        </Scroll>
-        <Button
-          testID="terminal-add-btn"
-          onPress={() => addTab(props.model, props.model.selectedShell())}
-          accessibilityLabel="New terminal tab"
-          class="h-6 w-6 items-center justify-center rounded bg-transparent border-none shadow-none p-0 shrink-0"
-        >
-          <Icon name="plus" size={12} tint={() => props.theme().ui.mutedForeground} />
-        </Button>
-      </View>
-
-      <View class="flex-row items-center shrink-0">
+    <View class="h-[30px] pe-2 flex-row items-center gap-1 shrink-0 bg-chrome border-b border-border select-none">
+      <DocumentTabs
+        idPrefix="term"
+        label="Terminal tabs"
+        tabs={tabs()}
+        selected={String(props.model.activeId())}
+        onSelect={(id) => {
+          props.model.activeId.set(Number(id));
+          focusTerminal(props.model);
+        }}
+        onClose={(id) => closeTab(props.model, Number(id))}
+      />
+      <IconButton
+        testID="terminal-add-btn"
+        icon="plus"
+        label="New Terminal Tab"
+        size="sm"
+        onPress={() => addTab(props.model, props.model.selectedShell())}
+      />
+      <View class="w-[120px]">
         <Select
           testID="terminal-shell-select"
+          triggerTestID="terminal-shell-trigger"
+          itemTestID={(value) => `shell-option-${value.split("/").pop() ?? value}`}
+          label="Shell"
+          compact
+          placement="top"
           items={props.shellItems()}
           value={props.activeTab().shell().path}
-          placement="top"
-          align="end"
-          offset={6}
-          onChange={({ value }) => props.onPick(value || undefined)}
-          trigger={
-            <View
-              testID="terminal-shell-trigger"
-              style={{ backgroundColor: props.theme().ui.background }}
-              class="h-6 px-2 flex-row items-center gap-1.5 rounded"
-            >
-              <Text style={{ color: props.theme().ui.foreground }} class="text-[11px] font-mono">
-                {props.activeTab().shell().name}
-              </Text>
-              <Icon name="chevron-down" size={10} tint={() => props.theme().ui.mutedForeground} />
-            </View>
-          }
-          popupClass="w-56 rounded-lg shadow-2xl p-1"
-          popupStyle={{ backgroundColor: props.theme().ui.card }}
-          itemClass="rounded cursor-pointer"
-          renderItem={(item) => (
-            <ShellSelectOptionRow
-              value={item.value}
-              title={item.title}
-              selected={item.value === props.activeTab().shell().path}
-              theme={props.theme}
-            />
-          )}
+          onChange={(value) => props.onPick(value || undefined)}
         />
       </View>
     </View>
@@ -1069,18 +936,13 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
   });
 
   const shellItems = computed<SelectItem[]>(() =>
-    shells().map((s) => ({ value: s.path, title: s.name, subtitle: s.path }))
+    shells().map((s) => ({ value: s.path, title: s.name }))
   );
 
   return (
-    <View
-      style={{ backgroundColor: activeTheme().ui.sidebar }}
-      class="flex-1 flex-col"
-      testID="terminal-pane"
-    >
+    <View class="flex-1 flex-col bg-chrome" testID="terminal-pane">
       <TerminalToolbar
         model={model}
-        theme={activeTheme}
         activeTab={activeTab}
         shellItems={shellItems}
         onPick={(value) => {
@@ -1090,7 +952,7 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
         }}
       />
 
-      <View style={{ backgroundColor: activeTheme().ui.background }} class="flex-1">
+      <View class="flex-1 bg-background">
         <If when={pageMounted()}>
           <WebView
             ref={(r) => {
@@ -1113,7 +975,7 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
             {/* The newest lines, one row each, so all of them stay on screen for `app.texts()`. */}
             <Each of={activeTab().mirror.lines().slice(-MIRROR_ROWS)} key="index">
               {(line) => (
-                <Text style={{ color: activeTheme().ui.foreground }} class="font-mono text-[8px] leading-none line-clamp-1">
+                <Text class="font-mono text-[8px] leading-none line-clamp-1 text-foreground">
                   {line()}
                 </Text>
               )}

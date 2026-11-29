@@ -37,7 +37,9 @@ import {
   EDITOR_THEMES,
   fontDisplayName,
   getThemeById,
+  THEME_CHOICES,
 } from "./src/themes";
+import { contrast, nshThemeFor, themeTokens } from "./src/ui/theme";
 import {
   externalFileCandidates,
   isBehindDisk,
@@ -215,17 +217,31 @@ describe("classify, multimedia probes & Ghostty config verification", () => {
     expect(fontDisplayName("")).toBe("Mono");
   });
 
-  test("static nsh.json tokens match the default Industrial themes (no black/white split)", () => {
-    const paper = getThemeById(DEFAULT_THEME_ID);
-    const carbon = getThemeById("industrial-carbon");
-    const vars = manifest.theme.cssVars;
-    expect(paper.id).toBe("industrial-paper");
-    expect(vars.light.background).toBe(paper.ui.background);
-    expect(vars.light.foreground).toBe(paper.ui.foreground);
-    expect(vars.light.primary).toBe(paper.ui.accent);
-    expect(vars.dark.background).toBe(carbon.ui.background);
-    expect(vars.dark.foreground).toBe(carbon.ui.foreground);
-    expect(vars.dark.primary).toBe(carbon.ui.accent);
+  test("nsh.json's static tokens are the default macOS theme's, both appearances", () => {
+    expect(DEFAULT_THEME_ID).toBe("macos");
+    expect(manifest.theme.cssVars).toEqual(nshThemeFor("macos").cssVars);
+    expect(getThemeById("macos", "light").id).toBe("macos-light");
+    expect(getThemeById("macos", "dark").id).toBe("macos-dark");
+    expect(getThemeById("tokyo-night", "light").id).toBe("tokyo-night");
+    expect(getThemeById("no-such-theme", "dark").id).toBe("macos-dark");
+  });
+
+  test("every theme's tokens keep text readable and name every role the interface uses", () => {
+    const roles = Object.keys(themeTokens(getThemeById("macos", "light")));
+    for (const choice of THEME_CHOICES) {
+      for (const t of [choice.preview.light, choice.preview.dark]) {
+        const tokens = themeTokens(t);
+        expect(Object.keys(tokens)).toEqual(roles);
+        expect(contrast(tokens.foreground, tokens.background)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(tokens["primary-foreground"], tokens.primary)).toBeGreaterThanOrEqual(3);
+        expect(contrast(tokens["muted-foreground"], tokens.background)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(tokens["muted-foreground"], tokens.chrome)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(tokens["status-bar-foreground"], tokens["status-bar"])).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    // The sidebar is clear over the system's material only in the macOS theme.
+    expect(themeTokens(getThemeById("macos", "light")).sidebar.endsWith("00")).toBe(true);
+    expect(themeTokens(getThemeById("industrial-paper")).sidebar).toBe(getThemeById("industrial-paper").ui.sidebar);
   });
 
   test("enforces least-privilege process.execute allowlist and Aed bundle identity in nsh.json", () => {
@@ -475,6 +491,22 @@ const showsText = (app: TestApp, text: string) =>
   app.texts().some((t) => t === text) ||
   (app.value("id:preview-editor") ?? "").split("\n").includes(text);
 
+/** The tab of an unsaved file shows its dot (`DocumentTabs`' `<prefix>-edited`). */
+const showsEdited = (app: TestApp) => app.shows("id:tab-edited");
+
+/**
+ * Answer the system alerts the app shows from now on with `buttons`, in order,
+ * and Cancel once they run out. Headless runs answer an alert at once, so a
+ * step that shows one returns after it was answered.
+ */
+function answerAlerts(app: TestApp, ...buttons: string[]): void {
+  const queue = [...buttons];
+  app.onDialog(() => queue.shift() ?? "Cancel");
+}
+
+/** The title of the last system alert the app showed. */
+const lastAlertTitle = (app: TestApp) => app.dialogs().at(-1)?.title ?? null;
+
 /** The `aed://open` link `scripts/aed` makes for these references. */
 const openLink = (...refs: string[]) =>
   `aed://open?${refs.map((r) => `ref=${encodeURIComponent(r)}`).join("&")}`;
@@ -546,7 +578,7 @@ async function makeScratch(
 /** Make the open tab dirty by typing `text`, and wait for its unsaved dot. */
 async function editTab(app: TestApp, text: string): Promise<void> {
   await app.type("id:preview-editor", text);
-  await app.waitUntil(() => showsText(app, "•"), { timeout: 3000 });
+  await app.waitUntil(() => showsEdited(app), { timeout: 3000 });
 }
 
 describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
@@ -556,16 +588,17 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
       width: 1280,
       height: 800,
       storage: {
+        // A theme picked after the macOS look came (themeVersion 2), under the key before the rename.
+        "aed.themeVersion": "2",
         "native-editor.theme": "tokyo-night",
       },
     });
     await cleanApp.waitFor("id:welcome-panel");
     expect(cleanApp.shows("id:welcome-panel")).toBe(true);
-    expect(cleanApp.shows("text:Aed")).toBe(true);
-    expect(cleanApp.shows("text:Open Folder")).toBe(false);
-    expect(cleanApp.shows("id:welcome-open-folder")).toBe(false);
-    expect(cleanApp.shows("text:⌘O")).toBe(false);
+    expect(cleanApp.shows("id:welcome-title")).toBe(true);
+    expect(cleanApp.shows("id:welcome-open-folder")).toBe(true);
     expect(cleanApp.spanStyle("text:Aed").color).toBe("#c0caf5ff");
+    expect(cleanApp.spanStyle("text:Aed").fontSize).toBe(26);
     expect(cleanApp.shows("id:workspace-tree")).toBe(false);
     expect(cleanApp.shows("id:theme-preset-tokyo-night")).toBe(false);
     expect(cleanApp.shows("id:sidebar-refresh")).toBe(false);
@@ -574,11 +607,18 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     expect(cleanApp.shows("id:titlebar-toggle-theme")).toBe(false);
     expect(cleanApp.shows("text:main")).toBe(false);
 
-    // Shrinking viewport below minimum window dimensions must not crush the poster grid
-    await cleanApp.setViewport(280, 450);
-    expect(cleanApp.spanStyle("text:Aed").fontSize).toBeGreaterThanOrEqual(56);
+    // A theme saved before the macOS look gives way to it once (themeVersion < 2).
+    const migrated = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      storage: { "aed.theme": "industrial-paper" },
+    });
+    await migrated.waitFor("id:welcome-title");
+    const macInk = ["light", "dark"].map((a) => `${getThemeById("macos", a as "light" | "dark").ui.foreground}ff`);
+    expect(macInk).toContain(migrated.spanStyle("text:Aed").color);
 
-    // Subsequent launches with saved recentWorkspaces must stay on WelcomePanel poster
+    // Subsequent launches with saved recentWorkspaces must stay on the welcome page
     // (listing recent workspaces for 1-click access) instead of forcibly opening the old folder.
     const returningApp = await open("./App.tsx", {
       platform: "macos",
@@ -724,14 +764,18 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     await app.waitFor("id:font-settings-dialog");
     expect(app.shows("id:theme-preset-tokyo-night")).toBe(true);
     await app.press("id:theme-preset-tokyo-night");
-    await app.press("id:font-preset-Menlo");
+    // The font is a pop-up button; Menlo is a row of its list.
+    await app.press("id:font-family-select");
+    await app.press("text:Menlo");
+    expect(app.value("id:font-family-input")).toBe("Menlo");
     // The size starts from Ghostty's `font-size` where the machine sets one, else 13.
     const startPx = Number(app.texts().find((t) => /^\d+px$/.test(t))?.slice(0, -2));
     await app.press("id:font-size-inc");
     expect(app.shows(`text:${startPx + 1}px`)).toBe(true);
     await app.press("id:font-reset-btn");
     expect(app.shows("text:13px")).toBe(true);
-    await app.press("id:font-dialog-close");
+    await app.window("settings").pressClose();
+    expect(app.window("settings").state()).toBe(null);
 
     // 13. Quick Open + Markdown WebView preview & standalone .mmd Mermaid block + Copy
     expect(app.shows("text:fixtures")).toBe(true);
@@ -799,19 +843,16 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     await app.press("text:main.ts");
     await app.waitFor("id:preview-editor");
     await app.type("id:preview-editor", "// unsaved edit\n");
+    // The system's alert asks first; Cancel keeps the dirty tab open.
+    answerAlerts(app, "Cancel", "Don't Save");
     await app.press("id:tab-close-main.ts");
-    await app.waitFor("id:unsaved-changes-dialog");
-    expect(app.shows("id:unsaved-changes-dialog")).toBe(true);
-
-    // Cancel keeps dirty tab open
-    await app.press("id:unsaved-cancel-btn");
-    expect(app.shows("id:unsaved-changes-dialog")).toBe(false);
+    expect(lastAlertTitle(app)).toBe("Save changes to main.ts before closing?");
+    expect(app.dialogs().at(-1)?.buttons).toEqual(["Save", "Don't Save", "Cancel"]);
     expect(app.shows("id:tab-select-main.ts")).toBe(true);
 
-    // Discard closes tab and evicts dirty state from memory; re-clicking the same tree item reopens clean file
+    // Don't Save closes the tab and drops its edits; clicking the file again opens it clean.
     await app.press("id:tab-close-main.ts");
-    await app.waitFor("id:unsaved-discard-btn");
-    await app.press("id:unsaved-discard-btn");
+    expect(app.dialogs().length).toBe(2);
     expect(app.shows("id:tab-select-main.ts")).toBe(false);
 
     await app.press("text:main.ts");
@@ -886,7 +927,11 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     });
   });
 
-  test("a second guarded action cannot replace an open unsaved-changes prompt", async () => {
+  // The prompt's busy state (a second guarded action is dropped while one is
+  // asked) is pinned by `decideGuard` in "workspace intents, editor surface,
+  // guard and tab-close rules": headless runs answer a system alert at once,
+  // so no action can come while it shows.
+  test("Don't Save on the prompt carries out only the action it was asked for", async () => {
     const app = await open("./App.tsx", {
       platform: "macos",
       width: 1280,
@@ -897,10 +942,9 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     await app.press("text:main.ts");
     await app.waitFor("id:preview-editor");
     await app.type("id:preview-editor", "// unsaved\n");
+    answerAlerts(app, "Don't Save");
     await app.press("id:tab-close-main.ts");
-    await app.waitFor("id:unsaved-changes-dialog");
-    await app.keyboard.press("mod+shift+w");
-    await app.press("id:unsaved-discard-btn");
+    expect(app.dialogs().length).toBe(1);
     expect(app.shows("id:tab-select-main.ts")).toBe(false);
     expect(app.shows("id:workspace-tree")).toBe(true);
     expect(app.shows("id:welcome-panel")).toBe(false);
@@ -937,7 +981,7 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
       await app.waitUntil(() => !app.shows("id:disk-conflict-banner"), { timeout: 3000 });
       await pastOneDiskCheck();
       expect(app.shows("id:disk-conflict-banner")).toBe(false);
-      expect(showsText(app, "•")).toBe(true);
+      expect(showsEdited(app)).toBe(true);
       expect(showsText(app, "DISK_V2")).toBe(false);
       // A newer disk change asks again; Reload drops the edits and shows the disk.
       await write("note.txt", "DISK_V3");
@@ -945,7 +989,7 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
       await app.press("id:disk-conflict-reload-btn");
       await app.waitUntil(() => showsText(app, "DISK_V3"), { timeout: 5000 });
       expect(app.shows("id:disk-conflict-banner")).toBe(false);
-      expect(showsText(app, "•")).toBe(false);
+      expect(showsEdited(app)).toBe(false);
     });
   });
 
@@ -956,7 +1000,7 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
       await write("note.txt", "SAVE_V2");
       await app.waitFor("id:disk-conflict-banner");
       await app.keyboard.press("mod+s");
-      await app.waitUntil(() => !showsText(app, "•"), { timeout: 3000 });
+      await app.waitUntil(() => !showsEdited(app), { timeout: 3000 });
       await editTab(app, "MORE ");
       expect(app.shows("id:disk-conflict-banner")).toBe(false);
       await pastOneDiskCheck();
@@ -964,8 +1008,8 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
       // Close without saving, reopen, type at once: no banner left from the closed copy.
       await write("note.txt", "SAVE_V3");
       await app.waitFor("id:disk-conflict-banner");
+      answerAlerts(app, "Don't Save");
       await app.press("id:tab-close-note.txt");
-      await app.press("id:unsaved-discard-btn");
       await app.press("text:note.txt");
       await app.waitUntil(() => showsText(app, "SAVE_V3"), { timeout: 5000 });
       await editTab(app, "AGAIN ");
@@ -1120,7 +1164,7 @@ describe("file safety (I-015)", () => {
         // The editor takes no typing: the tab never becomes dirty.
         await app.type("id:preview-editor", "X").catch(() => undefined);
         await app.wait(100);
-        expect(showsText(app, "•")).toBe(false);
+        expect(showsEdited(app)).toBe(false);
       },
       (dir) => [`printf 'caf\\xe9\\n' > ${dir}/latin1.txt`, `mkdir ${dir}/.orig`, `cp ${dir}/latin1.txt ${dir}/.orig/`]
     );
@@ -1134,7 +1178,7 @@ describe("file safety (I-015)", () => {
         await app.waitUntil(() => showsText(app, "BOM_V1"), { timeout: 5000 });
         await editTab(app, "MORE");
         await app.keyboard.press("mod+s");
-        await app.waitUntil(() => !showsText(app, "•"), { timeout: 3000 });
+        await app.waitUntil(() => !showsEdited(app), { timeout: 3000 });
         await runInTerminal(app, `head -c 3 ${dir}/bom.txt | xxd -p | grep -qx efbbbf`, "BOM_KEPT");
       },
       (dir) => [`printf '\\xef\\xbb\\xbfBOM_V1\\n' > ${dir}/bom.txt`]
@@ -1207,7 +1251,7 @@ describe("file safety (I-015)", () => {
         await editTab(app, "MINE ");
         await app.keyboard.press("mod+s");
         await app.waitFor("id:save-error-banner");
-        expect(showsText(app, "•")).toBe(true);
+        expect(showsEdited(app)).toBe(true);
         expect(app.texts().some((t) => t.includes(`${dir}/note.txt`))).toBe(true);
       },
       (dir) => [`chmod 444 ${dir}/note.txt`]
@@ -1226,9 +1270,9 @@ describe("file safety (I-015)", () => {
         await app.waitFor("id:preview-editor");
         await app.clear("id:preview-editor");
         await app.paste("id:preview-editor", { text: svg(30, 40) });
-        await app.waitUntil(() => showsText(app, "•"), { timeout: 3000 });
+        await app.waitUntil(() => showsEdited(app), { timeout: 3000 });
         await app.keyboard.press("mod+s");
-        await app.waitUntil(() => !showsText(app, "•"), { timeout: 3000 });
+        await app.waitUntil(() => !showsEdited(app), { timeout: 3000 });
         await app.press("id:mode-preview");
         await app.waitUntil(() => showsText(app, "30 × 40 · image/svg+xml"), { timeout: 3000 });
       },
@@ -1249,7 +1293,7 @@ describe("file safety (I-015)", () => {
         await app.waitFor("id:preview-editor");
         await editTab(app, "SAVED_LINE");
         await app.keyboard.press("mod+s");
-        await app.waitUntil(() => !showsText(app, "•"), { timeout: 3000 });
+        await app.waitUntil(() => !showsEdited(app), { timeout: 3000 });
         await runCommand(app, "View: Switch to Diff Mode");
         await app.waitFor("id:preview-diff");
         await app.waitUntil(() => app.texts().some((t) => t.includes("SAVED_LINE")), { timeout: 3000 });
@@ -1274,11 +1318,13 @@ describe("file safety (I-015)", () => {
     await app.press("text:main.ts");
     await app.waitFor("id:preview-editor");
     await app.type("id:preview-editor", "// unsaved\n");
+    answerAlerts(app); // Cancel each
     const asks = async (act: () => Promise<void>, question: string) => {
+      const before = app.dialogs().length;
       await act();
-      await app.waitFor("id:unsaved-changes-dialog");
-      expect(showsText(app, question)).toBe(true);
-      await app.press("id:unsaved-cancel-btn");
+      expect(app.dialogs().length).toBe(before + 1);
+      expect(lastAlertTitle(app)).toBe(question);
+      expect(app.shows("id:tab-select-main.ts")).toBe(true);
     };
     await asks(() => app.press("id:tab-close-main.ts"), "Save changes to main.ts before closing?");
     await asks(() => app.keyboard.press("mod+shift+w"), "Save changes to main.ts before closing the folder?");
@@ -1365,14 +1411,12 @@ describe("quit guard (I-016)", () => {
     await app.press("text:main.ts");
     await app.waitFor("id:preview-editor");
     await app.type("id:preview-editor", "// unsaved\n");
+    answerAlerts(app, "Cancel", "Don't Save");
     await app.window("aed").pressClose();
-    await app.waitFor("id:unsaved-changes-dialog");
-    expect(showsText(app, "Save changes to main.ts before closing the window?")).toBe(true);
-    await app.press("id:unsaved-cancel-btn");
+    expect(lastAlertTitle(app)).toBe("Save changes to main.ts before closing the window?");
     expect(app.window("aed").state()?.visible).toBe(true);
+    expect(quitPosted(app)).toBe(false);
     await app.window("aed").pressClose();
-    await app.waitFor("id:unsaved-changes-dialog");
-    await app.press("id:unsaved-discard-btn");
     await quitLeaves(app);
     expect(app.window("aed").state()).toBe(null);
   });
@@ -1396,15 +1440,12 @@ describe("quit guard (I-016)", () => {
     await app.press("text:main.ts");
     await app.waitFor("id:preview-editor");
     await app.type("id:preview-editor", "// unsaved\n");
+    answerAlerts(app, "Cancel", "Don't Save");
     await runCommand(app, "File: Quit Aed");
-    await app.waitFor("id:unsaved-changes-dialog");
-    expect(showsText(app, "Save changes to main.ts before quitting?")).toBe(true);
-    await app.press("id:unsaved-cancel-btn");
+    expect(lastAlertTitle(app)).toBe("Save changes to main.ts before quitting?");
     expect(app.shows("id:tab-select-main.ts")).toBe(true);
     expect(quitPosted(app)).toBe(false);
     await runCommand(app, "File: Quit Aed");
-    await app.waitFor("id:unsaved-changes-dialog");
-    await app.press("id:unsaved-discard-btn");
     await quitLeaves(app);
   });
 
@@ -1450,7 +1491,7 @@ describe("workspace follows the disk (I-014)", () => {
         expect(app.shows("id:file-missing-banner")).toBe(false);
         await editTab(app, "EDITED");
         await app.keyboard.press("mod+s");
-        await app.waitUntil(() => !showsText(app, "•"), { timeout: 3000 });
+        await app.waitUntil(() => !showsEdited(app), { timeout: 3000 });
         await run(`grep -q EDITED ${dir}/new-name/a.txt && test ! -e ${dir}/old-name`);
       },
       (dir) => [`mkdir -p ${dir}/old-name`, `printf 'hello\\n' > ${dir}/old-name/a.txt`]
@@ -1465,7 +1506,7 @@ describe("workspace follows the disk (I-014)", () => {
       await app.keyboard.press("mod+s");
       await app.waitFor("id:save-error-banner");
       await run(`test ! -e ${dir}/note.txt`);
-      expect(showsText(app, "•")).toBe(true);
+      expect(showsEdited(app)).toBe(true);
     });
   });
 
@@ -1541,13 +1582,16 @@ describe("workspace follows the disk (I-014)", () => {
     const named = (labels: string[]) => {
       for (const label of labels) expect(`${label}: ${app.shows(`label:${label}`)}`).toBe(`${label}: true`);
     };
-    named(["Close main.ts", "Toggle sidebar", "Toggle terminal", "Show all files", "Show changed files"]);
+    named(["Close main.ts", "Toggle Sidebar", "Toggle Terminal", "Files to show"]);
     await app.press("text:poster.png");
     await app.waitFor("id:image-zoom-in");
-    named(["Zoom out", "Zoom in"]);
+    named(["Zoom Out", "Zoom In", "Actual Size", "Light Background"]);
+    await app.press("id:titlebar-toggle-terminal");
+    await app.waitFor("id:terminal-add-btn");
+    named(["New Terminal Tab", "Shell"]);
     await app.keyboard.press("mod+,");
     await app.waitFor("id:font-settings-dialog");
-    named(["Close preferences"]);
+    named(["Font", "Font family", "Decrease font size", "Increase font size", "Shell"]);
   });
 });
 

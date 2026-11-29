@@ -1,4 +1,3 @@
-import type { ViewStyle } from "nsh";
 import type { EditorDecoration, EditorStyles, EditorToken } from "nsh/base";
 
 export interface SyntaxPalette {
@@ -28,6 +27,12 @@ export interface ThemeUiColors {
   /** The status bar's plane and text; without them it takes `sidebar` and `mutedForeground`. */
   statusBar?: string;
   statusBarForeground?: string;
+  /** The toolbar, tab bar and status bar plane; without it `sidebar`. */
+  chrome?: string;
+  /** The sidebar is the system's material (macOS): its own fill stays clear over it. */
+  sidebarMaterial?: boolean;
+  /** Errors and destructive actions; without it the appearance's system red. */
+  destructive?: string;
 }
 
 export interface SyntaxClasses {
@@ -58,7 +63,113 @@ export function fontDisplayName(family: string): string {
   return name || "Mono";
 }
 
-export const DEFAULT_THEME_ID = "industrial-paper";
+/** The theme that follows the system's appearance: `macos-light` or `macos-dark`. */
+export const SYSTEM_THEME_ID = "macos";
+export const DEFAULT_THEME_ID = SYSTEM_THEME_ID;
+
+/**
+ * The syntax classes of every theme: token classes (`text-syntax-keyword`),
+ * whose colors come from the theme shown (src/ui/theme.ts), so a decoration
+ * computed under one theme reads right under another.
+ */
+const SYNTAX_CLASSES: SyntaxClasses = {
+  keyword: "text-syntax-keyword font-semibold",
+  string: "text-syntax-string",
+  number: "text-syntax-number",
+  comment: "text-syntax-comment italic",
+  property: "text-syntax-property",
+  type: "text-syntax-type font-semibold",
+  function: "text-syntax-function",
+  constant: "text-syntax-constant",
+  operator: "text-syntax-operator",
+  tag: "text-syntax-tag",
+};
+
+// DESIGN.md「界面设计语言（macOS）」: the system's palette (labelColor,
+// textBackgroundColor, separatorColor, controlAccentColor's blue) and
+// Xcode's Default syntax colors.
+const MACOS_LIGHT: EditorTheme = {
+  id: "macos-light",
+  name: "macOS Light",
+  appearance: "light",
+  ui: {
+    background: "#ffffff",
+    sidebar: "#e9e9eb",
+    chrome: "#ececec",
+    card: "#ffffff",
+    border: "#d9d9db",
+    foreground: "#1d1d1f",
+    mutedForeground: "#6b6b70",
+    accent: "#007aff",
+    gutter: "#ffffff",
+    activeLine: "#f3f6fb",
+    selection: "#b3d7ff",
+    statusBar: "#ececec",
+    statusBarForeground: "#6b6b70",
+    sidebarMaterial: true,
+    destructive: "#d70015",
+  },
+  syntax: {
+    keyword: "#9b2393",
+    string: "#c41a16",
+    number: "#1c00cf",
+    comment: "#5d6c79",
+    property: "#326d74",
+    type: "#0b4f79",
+    function: "#0f68a0",
+    constant: "#6c36a9",
+    operator: "#1d1d1f",
+    tag: "#9b2393",
+  },
+  syntaxClasses: SYNTAX_CLASSES,
+};
+
+const MACOS_DARK: EditorTheme = {
+  id: "macos-dark",
+  name: "macOS Dark",
+  appearance: "dark",
+  ui: {
+    background: "#1e1e1e",
+    sidebar: "#2a2a2c",
+    chrome: "#2b2b2b",
+    card: "#2c2c2e",
+    border: "#3a3a3c",
+    foreground: "#e5e5e7",
+    mutedForeground: "#98989d",
+    accent: "#0a84ff",
+    gutter: "#1e1e1e",
+    activeLine: "#252830",
+    selection: "#3f638b",
+    statusBar: "#2b2b2b",
+    statusBarForeground: "#98989d",
+    sidebarMaterial: true,
+    destructive: "#ff453a",
+  },
+  syntax: {
+    keyword: "#fc5fa3",
+    string: "#fc6a5d",
+    number: "#d0bf69",
+    comment: "#7f8c98",
+    property: "#67b7a4",
+    type: "#5dd8ff",
+    function: "#67b7a4",
+    constant: "#a167e6",
+    operator: "#e5e5e7",
+    tag: "#fc5fa3",
+  },
+  syntaxClasses: SYNTAX_CLASSES,
+};
+
+/** The two appearances of the `macos` theme. */
+export const MACOS_THEMES = { light: MACOS_LIGHT, dark: MACOS_DARK } as const;
+
+/** A theme the user can pick: the system one, then the fixed ones. */
+export interface ThemeChoice {
+  id: string;
+  name: string;
+  /** What its swatch shows in each appearance. */
+  preview: { light: EditorTheme; dark: EditorTheme };
+}
 
 export const EDITOR_THEMES: readonly EditorTheme[] = [
   // DESIGN.md「界面设计语言（Industrial）」: paper, ink, one signal red, stone.
@@ -92,18 +203,7 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#6d685f",
       tag: "#c62d14",
     },
-    syntaxClasses: {
-      keyword: "text-[#c62d14] font-semibold",
-      string: "text-[#4d5e2e]",
-      number: "text-[#b45309]",
-      comment: "text-[#8c8578] italic",
-      property: "text-[#2f4b63]",
-      type: "text-[#141414] font-semibold",
-      function: "text-[#141414]",
-      constant: "text-[#c62d14]",
-      operator: "text-[#6d685f]",
-      tag: "text-[#c62d14]",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
   {
     id: "industrial-carbon",
@@ -135,18 +235,7 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#8f897e",
       tag: "#f06a4f",
     },
-    syntaxClasses: {
-      keyword: "text-[#f06a4f] font-semibold",
-      string: "text-[#b5c28f]",
-      number: "text-[#e0a96d]",
-      comment: "text-[#6f6a61] italic",
-      property: "text-[#9fb4c7]",
-      type: "text-[#ede8de] font-semibold",
-      function: "text-[#ede8de]",
-      constant: "text-[#f06a4f]",
-      operator: "text-[#8f897e]",
-      tag: "text-[#f06a4f]",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
   {
     id: "kanagawa-dragon",
@@ -176,18 +265,7 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#c4b28a",
       tag: "#e46876",
     },
-    syntaxClasses: {
-      keyword: "text-rose-400",
-      string: "text-emerald-300",
-      number: "text-fuchsia-300",
-      comment: "text-stone-500 italic",
-      property: "text-teal-300",
-      type: "text-amber-200",
-      function: "text-sky-300",
-      constant: "text-orange-300 font-semibold",
-      operator: "text-amber-300",
-      tag: "text-rose-400",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
   {
     id: "tokyo-night",
@@ -217,18 +295,7 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#89ddff",
       tag: "#f7768e",
     },
-    syntaxClasses: {
-      keyword: "text-purple-400",
-      string: "text-lime-300",
-      number: "text-orange-400",
-      comment: "text-slate-500 italic",
-      property: "text-cyan-300",
-      type: "text-teal-300",
-      function: "text-blue-400",
-      constant: "text-amber-400 font-semibold",
-      operator: "text-sky-300",
-      tag: "text-rose-400",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
   {
     id: "catppuccin-mocha",
@@ -258,18 +325,7 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#94e2d5",
       tag: "#f38ba8",
     },
-    syntaxClasses: {
-      keyword: "text-violet-300",
-      string: "text-green-300",
-      number: "text-orange-300",
-      comment: "text-zinc-500 italic",
-      property: "text-sky-300",
-      type: "text-yellow-200",
-      function: "text-blue-300",
-      constant: "text-pink-300 font-semibold",
-      operator: "text-teal-300",
-      tag: "text-pink-400",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
   {
     id: "one-dark",
@@ -299,18 +355,7 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#56b6c2",
       tag: "#e06c75",
     },
-    syntaxClasses: {
-      keyword: "text-fuchsia-400",
-      string: "text-emerald-400",
-      number: "text-amber-400",
-      comment: "text-slate-500 italic",
-      property: "text-red-400",
-      type: "text-yellow-300",
-      function: "text-sky-400",
-      constant: "text-amber-400 font-semibold",
-      operator: "text-cyan-400",
-      tag: "text-red-400",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
   {
     id: "rose-pine",
@@ -340,18 +385,7 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#908caa",
       tag: "#eb6f92",
     },
-    syntaxClasses: {
-      keyword: "text-cyan-400",
-      string: "text-amber-300",
-      number: "text-rose-300",
-      comment: "text-slate-500 italic",
-      property: "text-teal-200",
-      type: "text-amber-200",
-      function: "text-purple-300",
-      constant: "text-rose-300 font-semibold",
-      operator: "text-indigo-300",
-      tag: "text-rose-400",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
   {
     id: "github-light",
@@ -381,30 +415,29 @@ export const EDITOR_THEMES: readonly EditorTheme[] = [
       operator: "#cf222e",
       tag: "#116329",
     },
-    syntaxClasses: {
-      keyword: "text-red-600",
-      string: "text-blue-900",
-      number: "text-blue-600",
-      comment: "text-slate-500 italic",
-      property: "text-emerald-700",
-      type: "text-amber-700",
-      function: "text-purple-700",
-      constant: "text-blue-700 font-semibold",
-      operator: "text-red-600",
-      tag: "text-emerald-700",
-    },
+    syntaxClasses: SYNTAX_CLASSES,
   },
 ];
 
-export function getThemeById(id?: string | null): EditorTheme {
-  if (!id) return EDITOR_THEMES[0];
-  const normalized = id.trim().toLowerCase();
-  const exact = EDITOR_THEMES.find((t) => t.id === normalized);
-  if (exact) return exact;
-  const byName = EDITOR_THEMES.find(
-    (t) => t.name.toLowerCase() === normalized || normalized.includes(t.id.split("-")[0])
-  );
-  return byName ?? EDITOR_THEMES[0];
+/** The themes the user picks from: `macOS` (follows the system) first. */
+export const THEME_CHOICES: readonly ThemeChoice[] = [
+  { id: SYSTEM_THEME_ID, name: "macOS", preview: MACOS_THEMES },
+  ...EDITOR_THEMES.map((t) => ({ id: t.id, name: t.name, preview: { light: t, dark: t } })),
+];
+
+/** Whether `id` names a theme Aed has (the system one included). */
+export function isKnownThemeId(id: string): boolean {
+  return THEME_CHOICES.some((c) => c.id === id);
+}
+
+/**
+ * The colors `id` shows in `scheme`: the system theme's light or dark half,
+ * else the fixed theme (its own appearance whatever `scheme` says), else the
+ * system theme for an id Aed does not know.
+ */
+export function getThemeById(id: string | null | undefined, scheme: "light" | "dark" = "light"): EditorTheme {
+  const fixed = EDITOR_THEMES.find((t) => t.id === id?.trim().toLowerCase());
+  return fixed ?? MACOS_THEMES[scheme];
 }
 
 export function buildEditorThemeStyles(theme: EditorTheme): EditorStyles {

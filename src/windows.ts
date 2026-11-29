@@ -20,6 +20,7 @@ export interface AppActions {
   openQuickOpen: () => void;
   openCommandPalette: () => void;
   openFontSettings: () => void;
+  openGallery: () => void;
   adjustFontSize: (delta: number) => void;
   resetFont: () => void;
   saveCurrent: () => void;
@@ -43,6 +44,19 @@ export interface EditorWindowHandle {
   /** Ask about this window's unsaved tabs before quitting; `busy` when a prompt is open already. */
   askBeforeQuit: (onProceed: () => void, onCancel: () => void) => "run" | "confirm" | "busy";
   focus: () => void;
+}
+
+/** What a window asks of the app as a whole. */
+export interface AppShell {
+  /** Run `fn` on the window menu items and shortcuts act on, when one is open. */
+  withActive: (fn: (w: EditorWindowHandle) => void) => void;
+  openWindow: (launch: WindowLaunch) => void;
+  /** Bring the Settings window forward (one for the app). */
+  openSettings: () => void;
+  /** Show the `ui` gallery (Developer: Show UI Gallery). */
+  openGallery: () => void;
+  /** Ask each window about its unsaved tabs, then quit (⌘Q, the Dock, logout, the palette). */
+  quit: () => void;
 }
 
 const handles = signal<readonly EditorWindowHandle[]>([]);

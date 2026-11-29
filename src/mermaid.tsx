@@ -18,10 +18,9 @@ import {
   type JSX,
   type WebViewRef,
 } from "nsh";
-import { Button } from "nsh/base";
 import { createBlobUrl } from "./classify";
-import { Icon } from "./icons";
-import { EDITOR_THEMES, type EditorTheme, type ThemeUiColors } from "./themes";
+import { Button, Icon, IconButton, Segmented, TEXT } from "./ui";
+import { MACOS_THEMES, type EditorTheme, type ThemeUiColors } from "./themes";
 
 export interface MermaidRenderResult {
   blobUrl: string;
@@ -593,9 +592,7 @@ export function requestMermaidRender(
   ensureWorkerInitialized();
   const resolvedTheme: EditorTheme =
     typeof themeOrAppearance === "string"
-      ? themeOrAppearance === "light"
-        ? EDITOR_THEMES[0]
-        : EDITOR_THEMES[1]
+      ? MACOS_THEMES[themeOrAppearance]
       : themeOrAppearance;
   const normalized = preprocessMermaidCode(rawCode);
   const cacheKey = `${resolvedTheme.id}:${fontFamily}:${normalized}`;
@@ -689,94 +686,39 @@ function MermaidBlockToolbar(props: {
   zoom: Accessor<number>;
   showCode: Accessor<boolean>;
   copied: Accessor<boolean>;
-  theme: Accessor<EditorTheme>;
   onZoomDelta: (delta: number) => void;
   onZoomReset: () => void;
   onCopy: () => void;
   onToggleCode: () => void;
 }): JSX.Element {
   return (
-    <View
-      style={{ backgroundColor: props.theme().ui.sidebar }}
-      class="h-8 px-3 flex-row items-center justify-between select-none"
-    >
-      <Text
-        style={{ color: props.theme().ui.mutedForeground }}
-        class="text-xs font-mono"
-      >
-        {props.kindLabel()}
-      </Text>
-      <View class="flex-row items-center gap-1">
-        <If when={!props.showCode()}>
-          <View class="flex-row items-center gap-1 mr-1">
-            <Button
-              testID="mermaid-zoom-out"
-              accessibilityLabel="Zoom out"
-              onPress={() => props.onZoomDelta(-25)}
-              style={{ backgroundColor: props.theme().ui.card }}
-              class="h-6 w-6 items-center justify-center rounded border-none shadow-none p-0"
-            >
-              <Icon
-                name="zoom-out"
-                size={12}
-                tint={() => props.theme().ui.foreground}
-              />
-            </Button>
-            <Button
-              testID="mermaid-zoom-reset"
-              onPress={props.onZoomReset}
-              style={{ backgroundColor: props.theme().ui.card }}
-              class="h-6 px-2 items-center justify-center rounded border-none shadow-none"
-            >
-              <Text
-                style={{ color: props.theme().ui.foreground }}
-                class="text-[11px] font-mono"
-              >
-                {`${props.zoom()}%`}
-              </Text>
-            </Button>
-            <Button
-              testID="mermaid-zoom-in"
-              accessibilityLabel="Zoom in"
-              onPress={() => props.onZoomDelta(25)}
-              style={{ backgroundColor: props.theme().ui.card }}
-              class="h-6 w-6 items-center justify-center rounded border-none shadow-none p-0"
-            >
-              <Icon
-                name="zoom-in"
-                size={12}
-                tint={() => props.theme().ui.foreground}
-              />
-            </Button>
-          </View>
-        </If>
-        <Button
-          testID="mermaid-copy-code"
-          onPress={props.onCopy}
-          style={{ backgroundColor: props.theme().ui.card }}
-          class="h-6 px-2 items-center justify-center rounded border-none shadow-none"
-        >
-          <Text
-            style={{ color: props.theme().ui.foreground }}
-            class="text-[11px] font-medium"
-          >
-            {props.copied() ? "Copied" : "Copy"}
-          </Text>
-        </Button>
-        <Button
-          testID="mermaid-toggle-code"
-          onPress={props.onToggleCode}
-          style={{ backgroundColor: props.theme().ui.card }}
-          class="h-6 px-2 items-center justify-center rounded border-none shadow-none"
-        >
-          <Text
-            style={{ color: props.theme().ui.foreground }}
-            class="text-[11px] font-medium"
-          >
-            {props.showCode() ? "Diagram" : "Code"}
-          </Text>
-        </Button>
-      </View>
+    <View class="h-9 ps-3 pe-1.5 flex-row items-center gap-2 bg-chrome border-b border-border select-none">
+      <Icon name="file-chart" size={14} tone="muted" />
+      <Text class={`${TEXT.footnote} text-muted-foreground flex-1 truncate`}>{props.kindLabel()}</Text>
+      <If when={!props.showCode()}>
+        <IconButton testID="mermaid-zoom-out" icon="zoom-out" label="Zoom Out" size="sm" onPress={() => props.onZoomDelta(-25)} />
+        <Button testID="mermaid-zoom-reset" size="sm" variant="ghost" label={`${props.zoom()}%`} hint="Actual Size" onPress={props.onZoomReset} />
+        <IconButton testID="mermaid-zoom-in" icon="zoom-in" label="Zoom In" size="sm" onPress={() => props.onZoomDelta(25)} />
+      </If>
+      <Button
+        testID="mermaid-copy-code"
+        size="sm"
+        variant="ghost"
+        icon={props.copied() ? "check" : "copy"}
+        label={props.copied() ? "Copied" : "Copy"}
+        onPress={props.onCopy}
+      />
+      <Segmented
+        label="View"
+        items={[
+          { value: "diagram", label: "Diagram", testID: "mermaid-show-diagram" },
+          { value: "code", label: "Code", testID: "mermaid-toggle-code" },
+        ]}
+        value={props.showCode() ? "code" : "diagram"}
+        onChange={(v) => {
+          if ((v === "code") !== props.showCode()) props.onToggleCode();
+        }}
+      />
     </View>
   );
 }
@@ -816,11 +758,7 @@ export function MermaidDiagramBlock(props: {
   const rawCode = computed(() =>
     typeof props.code === "function" ? props.code() : props.code
   );
-  const activeTheme = computed(
-    () =>
-      props.theme?.() ??
-      (colorScheme() === "light" ? EDITOR_THEMES[0] : EDITOR_THEMES[1])
-  );
+  const activeTheme = computed(() => props.theme?.() ?? MACOS_THEMES[colorScheme()]);
   const kindLabel = computed(() => detectMermaidKind(rawCode()));
   const zoom = signal(100);
   const showCode = signal(false);
@@ -863,17 +801,12 @@ export function MermaidDiagramBlock(props: {
   });
 
   return (
-    <View
-      testID="mermaid-block"
-      style={{ backgroundColor: activeTheme().ui.card }}
-      class="w-full my-4 rounded-lg overflow-hidden"
-    >
+    <View testID="mermaid-block" class="w-full rounded-(--radius-lg) bg-card border border-border overflow-hidden">
       <MermaidBlockToolbar
         kindLabel={kindLabel}
         zoom={zoom}
         showCode={showCode}
         copied={copied}
-        theme={activeTheme}
         onZoomDelta={(d) => zoom.update((z) => clampZoom(z + d))}
         onZoomReset={() => zoom.set(100)}
         onCopy={copySource}
@@ -881,22 +814,19 @@ export function MermaidDiagramBlock(props: {
       />
 
       <If when={showCode() || !!errorMsg()}>
-        <View
-          style={{ backgroundColor: activeTheme().ui.card }}
-          class="p-4 gap-2"
-        >
+        <View class="p-4 gap-2">
           <If when={errorMsg()}>
             {(err) => (
-              <Text class="text-xs font-mono text-destructive">{err()}</Text>
+              <View class="flex-row items-start gap-2">
+                <Icon name="error" size={16} tone="destructive" />
+                <Text class={`${TEXT.footnote} text-destructive flex-1`}>{err()}</Text>
+              </View>
             )}
           </If>
           <Text
             testID="mermaid-code-view"
-            style={{
-              ...props.fontStyle(),
-              color: activeTheme().ui.foreground,
-            }}
-            class="select-text text-xs font-mono"
+            style={props.fontStyle()}
+            class="select-text font-mono text-foreground"
           >
             {rawCode().trim()}
           </Text>
@@ -904,10 +834,7 @@ export function MermaidDiagramBlock(props: {
       </If>
 
       <If when={!showCode() && !errorMsg()}>
-        <View
-          style={{ backgroundColor: activeTheme().ui.card }}
-          class="w-full items-center justify-center p-4"
-        >
+        <View class="w-full items-center justify-center p-4">
           <If when={rendered()}>
             {(res) => (
               <Scroll horizontal class="w-full">
@@ -930,12 +857,7 @@ export function MermaidDiagramBlock(props: {
               testID="mermaid-loading"
               class="w-full py-6 items-center justify-center gap-2"
             >
-              <Text
-                style={{ color: activeTheme().ui.mutedForeground }}
-                class="text-xs font-mono"
-              >
-                {`Rendering ${kindLabel()}`}
-              </Text>
+              <Text class={`${TEXT.footnote} text-muted-foreground`}>{`Rendering ${kindLabel()}…`}</Text>
             </View>
           </If>
         </View>

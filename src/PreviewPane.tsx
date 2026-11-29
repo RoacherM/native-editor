@@ -14,19 +14,20 @@ import {
   type JSX,
   type Signal,
 } from "nsh";
+// Content views (the editor, a diff, a table, a web page, media) are
+// nsh/base's own, styled from the theme through their `styles` / `classes`;
+// every control around them comes from the `ui` layer (DESIGN.md「组件库」).
 import {
-  Button,
   DataTable,
   DiffView,
   Editor,
-  Input,
   type DataTableColumn,
   type DataTableSort,
   type DiffLayout,
   type EditorRef,
 } from "nsh/base";
 import type { PreviewMode } from "./classify";
-import { Icon } from "./icons";
+import { Button, GlassPanel, Icon, IconButton, TEXT, TextField, ZoomBar } from "./ui";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { MermaidDiagramBlock, MermaidRendererHost } from "./mermaid";
 import {
@@ -80,42 +81,25 @@ export function sortRows(
   return [...rows].sort((a, b) => compareCells(a[colIdx], b[colIdx]) * sign);
 }
 
-/** The editor's find bar while it shows; Escape closes it. */
-function FindBar(props: {
-  findOpen: Signal<boolean>;
-  findQuery: Signal<string>;
-  theme: Accessor<EditorTheme>;
-}): JSX.Element {
+/** The editor's find bar while it shows, floating at the editor's top end; Escape closes it. */
+function FindBar(props: { findOpen: Signal<boolean>; findQuery: Signal<string> }): JSX.Element {
   cleanup(keymap.bind("escape", () => props.findOpen.set(false), { when: "always" }));
   return (
-    <View
-      style={{ backgroundColor: props.theme().ui.sidebar }}
-      class="h-8 flex-row items-center px-3 gap-2 shrink-0"
-    >
-      <Input
-        testID="editor-find-input"
-        autoFocus
-        value={props.findQuery()}
-        onChange={({ value }) => props.findQuery.set(value)}
-        placeholder="Find"
-        style={{
-          height: 24,
-          backgroundColor: props.theme().ui.background,
-          color: props.theme().ui.foreground,
-        }}
-        class="flex-1 h-6 px-2 text-xs text-foreground placeholder:text-muted-foreground rounded border-none"
-      />
-      <Button
-        onPress={() => props.findOpen.set(false)}
-        class="h-6 px-2 items-center justify-center rounded bg-transparent border-none shadow-none"
-      >
-        <Text
-          style={{ color: props.theme().ui.mutedForeground }}
-          class="text-xs"
-        >
-          Close
-        </Text>
-      </Button>
+    <View class="absolute top-2 end-4 z-10">
+      <GlassPanel class="w-[300px] h-9 ps-2 pe-1 flex-row items-center gap-1.5">
+        <Icon name="search" size={14} tone="muted" />
+        <View class="flex-1">
+          <TextField
+            testID="editor-find-input"
+            label="Find"
+            autoFocus
+            value={props.findQuery()}
+            placeholder="Find"
+            onChange={(value) => props.findQuery.set(value)}
+          />
+        </View>
+        <IconButton testID="find-close" icon="close" label="Close Find" shortcut="⎋" size="sm" onPress={() => props.findOpen.set(false)} />
+      </GlassPanel>
     </View>
   );
 }
@@ -144,10 +128,7 @@ function DiffBody(props: {
   });
 
   return (
-    <View
-      class="flex-1 relative"
-      style={{ backgroundColor: props.theme().ui.background }}
-    >
+    <View class="flex-1 relative bg-background">
       <DiffView
         testID="preview-diff"
         patch={f().diffPatch || undefined}
@@ -170,34 +151,19 @@ function DiffBody(props: {
         classes={{
           line: "whitespace-nowrap",
         }}
-        style={{ backgroundColor: props.theme().ui.background }}
-        class="flex-1"
+        class="flex-1 bg-background"
       />
-      <View
-        style={{ backgroundColor: props.theme().ui.card }}
-        class="absolute bottom-3 right-4 flex-row items-center gap-2 px-3 py-1 rounded-md shadow-lg select-none"
-      >
-        <Text
-          style={{ color: props.theme().ui.mutedForeground }}
-          class="text-[11px] font-mono"
-        >
-          {statusText()}
-        </Text>
-        <Button
-          testID="diff-layout-toggle"
-          onPress={() =>
-            props.diffLayout.update((l) => (l === "split" ? "unified" : "split"))
-          }
-          style={{ backgroundColor: props.theme().ui.sidebar }}
-          class="h-6 px-2 items-center justify-center rounded border-none shadow-none"
-        >
-          <Text
-            style={{ color: props.theme().ui.foreground }}
-            class="text-[11px] font-medium"
-          >
-            {props.diffLayout() === "split" ? "Unified View" : "Split View"}
-          </Text>
-        </Button>
+      <View class="absolute bottom-3 end-4">
+        <GlassPanel class="h-9 ps-3 pe-1.5 flex-row items-center gap-2 select-none">
+          <Text class={`${TEXT.caption} text-muted-foreground`}>{statusText()}</Text>
+          <Button
+            testID="diff-layout-toggle"
+            size="sm"
+            variant="ghost"
+            label={props.diffLayout() === "split" ? "Unified View" : "Split View"}
+            onPress={() => props.diffLayout.update((l) => (l === "split" ? "unified" : "split"))}
+          />
+        </GlassPanel>
       </View>
     </View>
   );
@@ -321,8 +287,7 @@ function EditorBody(props: {
       classes={{
         line: "whitespace-nowrap",
       }}
-      style={{ backgroundColor: props.theme().ui.background }}
-      class="flex-1"
+      class="flex-1 bg-background"
     />
   );
 }
@@ -366,11 +331,7 @@ function TableBody(props: {
     <View class="flex-1">
       <If when={notice()}>
         {(text) => (
-          <Text
-            testID="table-invalid-lines"
-            style={{ color: props.theme().ui.mutedForeground }}
-            class="px-3 py-1.5 text-xs truncate"
-          >
+          <Text testID="table-invalid-lines" class={`px-3 py-1.5 ${TEXT.footnote} text-muted-foreground truncate`}>
             {text()}
           </Text>
         )}
@@ -385,112 +346,60 @@ function TableBody(props: {
         stripe
         rowHeader
         classes={{
-          headerCell: "text-foreground font-medium bg-muted/60 border-b border-r border-border px-3",
-          cell: "text-foreground border-b border-r border-border/40 px-3",
-          rowOdd: "bg-muted/15",
-          rowHover: "bg-muted/30",
-          rowHeader: "text-muted-foreground bg-muted/40 border-b border-r border-border px-2",
-          rowHeaderCorner: "bg-muted/60 border-b border-r border-border",
+          headerCell: "text-[13px] text-foreground font-semibold bg-chrome border-b border-e border-border px-3",
+          cell: "text-[13px] text-foreground border-e border-border/50 px-3",
+          rowOdd: "bg-muted",
+          rowHover: "bg-hover",
+          rowHeader: "text-[11px] text-muted-foreground bg-chrome border-e border-border px-2 tabular-nums",
+          rowHeaderCorner: "bg-chrome border-b border-e border-border",
         }}
-        style={{ backgroundColor: props.theme().ui.background }}
-        class="flex-1"
+        class="flex-1 bg-background"
       />
     </View>
   );
 }
 
-function QuickLookBody(props: {
-  file: Accessor<LoadedFile>;
-  theme: Accessor<EditorTheme>;
-}): JSX.Element {
+function QuickLookBody(props: { file: Accessor<LoadedFile> }): JSX.Element {
   const f = props.file;
   const zoom = signal<number>(100);
   const sheetWidth = computed(() => Math.round(580 * (zoom() / 100)));
   const sheetHeight = computed(() => Math.round(750 * (zoom() / 100)));
 
   return (
-    <View
-      style={{ backgroundColor: props.theme().ui.background }}
-      class="flex-1 relative"
-    >
+    <View class="flex-1 relative bg-muted">
       <If when={f().quickLookUrl}>
         {(url) => (
           <View class="flex-1">
             <Scroll class="flex-1">
-              <View class="flex-1 min-h-full items-center justify-center p-6">
+              <View class="flex-1 min-h-full items-center justify-center p-8">
                 <View
                   testID="preview-quicklook-sheet"
-                  style={{
-                    backgroundColor: "#f7f4ee",
-                    width: sheetWidth(),
-                    height: sheetHeight(),
-                  }}
-                  class="rounded shadow-2xl items-center justify-center overflow-hidden"
+                  style={{ width: sheetWidth(), height: sheetHeight() }}
+                  class="bg-paper rounded-(--radius-sm) shadow-xl items-center justify-center overflow-hidden"
                 >
                   <Image
                     testID="preview-quicklook"
                     src={url()}
-                    style={{
-                      width: sheetWidth(),
-                      height: sheetHeight(),
-                      objectFit: "contain",
-                    }}
+                    style={{ width: sheetWidth(), height: sheetHeight(), objectFit: "contain" }}
                   />
                 </View>
               </View>
             </Scroll>
-            <View
-              style={{ backgroundColor: props.theme().ui.card }}
-              class="absolute bottom-3 left-3 h-7 px-2 rounded shadow-xl flex-row items-center gap-1"
-            >
-              <Button
-                testID="quicklook-zoom-out"
-                accessibilityLabel="Zoom out"
-                onPress={() => zoom.update((z) => Math.max(50, z - 25))}
-                class="h-6 w-6 items-center justify-center rounded bg-transparent border-none shadow-none p-0"
-              >
-                <Icon
-                  name="zoom-out"
-                  size={12}
-                  tint={() => props.theme().ui.foreground}
-                />
-              </Button>
-              <Button
-                testID="quicklook-zoom-reset"
-                onPress={() => zoom.set(100)}
-                class="h-6 px-2 rounded bg-transparent border-none shadow-none"
-              >
-                <Text
-                  style={{ color: props.theme().ui.foreground }}
-                  class="text-xs font-mono"
-                >
-                  {`${zoom()}%`}
-                </Text>
-              </Button>
-              <Button
-                testID="quicklook-zoom-in"
-                accessibilityLabel="Zoom in"
-                onPress={() => zoom.update((z) => Math.min(300, z + 25))}
-                class="h-6 w-6 items-center justify-center rounded bg-transparent border-none shadow-none p-0"
-              >
-                <Icon
-                  name="zoom-in"
-                  size={12}
-                  tint={() => props.theme().ui.foreground}
-                />
-              </Button>
+            <View class="absolute bottom-4 self-center">
+              <ZoomBar
+                idPrefix="quicklook"
+                zoom={zoom()}
+                onZoom={(d) => zoom.update((z) => Math.max(50, Math.min(300, z + d)))}
+                onReset={() => zoom.set(100)}
+              />
             </View>
           </View>
         )}
       </If>
       <If when={!f().quickLookUrl}>
         <View class="flex-1 items-center justify-center p-6 gap-2">
-          <Text
-            style={{ color: props.theme().ui.mutedForeground }}
-            class="text-xs"
-          >
-            Preview unavailable
-          </Text>
+          <Icon name="file" size={32} tone="muted" />
+          <Text class={`${TEXT.body} text-muted-foreground`}>Preview Unavailable</Text>
         </View>
       </If>
     </View>
@@ -509,10 +418,7 @@ export function formatMediaMeta(file: LoadedFile): string {
   return `${dimText}${file.classification.mimeType}`;
 }
 
-function ImageBody(props: {
-  file: Accessor<LoadedFile>;
-  theme: Accessor<EditorTheme>;
-}): JSX.Element {
+function ImageBody(props: { file: Accessor<LoadedFile> }): JSX.Element {
   const zoom = signal(100);
   const lightBg = signal(false);
   const metaText = computed(() => formatMediaMeta(props.file()));
@@ -521,91 +427,34 @@ function ImageBody(props: {
   return (
     <View
       testID="preview-image-container"
-      style={{
-        backgroundColor: lightBg() ? "#e5e5e5" : props.theme().ui.background,
-      }}
-      class="flex-1 relative items-center justify-center p-6"
+      class={`flex-1 relative items-center justify-center p-6 transition-colors duration-200 motion-reduce:transition-none ${lightBg() ? "bg-paper" : "bg-background"}`}
     >
       <If when={props.file().blobUrl}>
         {(url) => (
-          <View
-            class="items-center justify-center"
-            style={{
-              width: `${zoom()}%`,
-              height: `${zoom()}%`,
-            }}
-          >
-            <Image
-              testID="preview-image"
-              src={url()}
-              class="w-full h-full"
-              style={{ objectFit: "contain" }}
-            />
+          <View class="items-center justify-center" style={{ width: `${zoom()}%`, height: `${zoom()}%` }}>
+            <Image testID="preview-image" src={url()} class="w-full h-full" style={{ objectFit: "contain" }} />
           </View>
         )}
       </If>
-      <View
-        style={{ backgroundColor: props.theme().ui.card }}
-        class="absolute bottom-4 self-center flex-row items-center gap-2 px-3 py-1 rounded-md shadow-lg select-none"
-      >
-        <Text
-          style={{ color: props.theme().ui.mutedForeground }}
-          class="text-[11px] font-mono pr-1"
+      <View class="absolute bottom-4 self-center">
+        <ZoomBar
+          idPrefix="image"
+          zoom={zoom()}
+          onZoom={(d) => zoom.update((z) => clampZoom(z + d))}
+          onReset={() => zoom.set(100)}
+          trailing={
+            <IconButton
+              testID="image-bg-toggle"
+              icon={lightBg() ? "moon" : "sun"}
+              label={lightBg() ? "Dark Background" : "Light Background"}
+              selected={lightBg()}
+              size="sm"
+              onPress={() => lightBg.update((v) => !v)}
+            />
+          }
         >
-          {metaText()}
-        </Text>
-        <Button
-          testID="image-zoom-out"
-          accessibilityLabel="Zoom out"
-          onPress={() => zoom.update((z) => clampZoom(z - 25))}
-          style={{ backgroundColor: props.theme().ui.sidebar }}
-          class="h-6 w-6 items-center justify-center rounded border-none shadow-none p-0"
-        >
-          <Icon
-            name="zoom-out"
-            size={12}
-            tint={() => props.theme().ui.foreground}
-          />
-        </Button>
-        <Button
-          testID="image-zoom-reset"
-          onPress={() => zoom.set(100)}
-          style={{ backgroundColor: props.theme().ui.sidebar }}
-          class="h-6 px-2 items-center justify-center rounded border-none shadow-none"
-        >
-          <Text
-            style={{ color: props.theme().ui.foreground }}
-            class="text-[11px] font-mono"
-          >
-            {`${zoom()}%`}
-          </Text>
-        </Button>
-        <Button
-          testID="image-zoom-in"
-          accessibilityLabel="Zoom in"
-          onPress={() => zoom.update((z) => clampZoom(z + 25))}
-          style={{ backgroundColor: props.theme().ui.sidebar }}
-          class="h-6 w-6 items-center justify-center rounded border-none shadow-none p-0"
-        >
-          <Icon
-            name="zoom-in"
-            size={12}
-            tint={() => props.theme().ui.foreground}
-          />
-        </Button>
-        <Button
-          testID="image-bg-toggle"
-          onPress={() => lightBg.update((v) => !v)}
-          style={{ backgroundColor: props.theme().ui.sidebar }}
-          class="h-6 px-2 items-center justify-center rounded border-none shadow-none"
-        >
-          <Text
-            style={{ color: props.theme().ui.foreground }}
-            class="text-[11px] font-medium"
-          >
-            {lightBg() ? "Dark BG" : "Light BG"}
-          </Text>
-        </Button>
+          <Text class={`${TEXT.caption} text-muted-foreground px-1.5 tabular-nums`}>{metaText()}</Text>
+        </ZoomBar>
       </View>
     </View>
   );
@@ -617,7 +466,7 @@ function VideoBody(props: {
   return (
     <View
       testID="preview-video-container"
-      class="flex-1 relative items-center justify-center p-4 bg-black/90"
+      class="flex-1 relative items-center justify-center p-4 bg-media"
     >
       <Video
         testID="preview-video"
@@ -629,55 +478,20 @@ function VideoBody(props: {
   );
 }
 
-function AudioBody(props: {
-  file: Accessor<LoadedFile>;
-  theme: Accessor<EditorTheme>;
-}): JSX.Element {
+function AudioBody(props: { file: Accessor<LoadedFile> }): JSX.Element {
   const metaText = computed(() => props.file().classification.mimeType);
   return (
-    <View
-      testID="preview-audio-container"
-      style={{ backgroundColor: props.theme().ui.background }}
-      class="flex-1 relative items-center justify-center p-8"
-    >
-      <View
-        style={{ backgroundColor: props.theme().ui.card }}
-        class="w-[520px] max-w-full p-6 rounded-xl items-center gap-4"
-      >
-        <View
-          style={{ backgroundColor: props.theme().ui.sidebar }}
-          class="w-12 h-12 rounded-lg items-center justify-center"
-        >
-          <Icon
-            name="music"
-            size={20}
-            tint={() => props.theme().ui.accent}
-          />
+    <View testID="preview-audio-container" class="flex-1 relative items-center justify-center p-8 bg-background">
+      <View class="w-[480px] max-w-full p-6 rounded-(--radius-lg) bg-card border border-border items-center gap-4">
+        <View class="w-12 h-12 rounded-(--radius) bg-secondary items-center justify-center">
+          <Icon name="file-audio" size={20} tone="primary" />
         </View>
         <View class="items-center gap-1">
-          <Text
-            style={{ color: props.theme().ui.foreground }}
-            class="text-sm font-medium"
-          >
-            {props.file().name}
-          </Text>
-          <Text
-            style={{ color: props.theme().ui.mutedForeground }}
-            class="text-xs font-mono"
-          >
-            {metaText()}
-          </Text>
+          <Text class={`${TEXT.headline} text-foreground`}>{props.file().name}</Text>
+          <Text class={`${TEXT.footnote} text-muted-foreground`}>{metaText()}</Text>
         </View>
-        <View
-          style={{ backgroundColor: props.theme().ui.sidebar }}
-          class="w-full h-28 rounded-lg overflow-hidden"
-        >
-          <Video
-            testID="preview-audio"
-            src={props.file().path}
-            controls
-            class="w-full h-28"
-          />
+        <View class="w-full h-28 rounded-(--radius) bg-secondary overflow-hidden">
+          <Video testID="preview-audio" src={props.file().path} controls class="w-full h-28" />
         </View>
       </View>
     </View>
@@ -705,10 +519,7 @@ function PreviewBody(props: {
   }));
 
   return (
-    <View
-      class="flex-1"
-      style={{ backgroundColor: props.theme().ui.background }}
-    >
+    <View class="flex-1 bg-background">
       <If when={activeView() === "diff"}>
         <DiffBody
           file={props.file}
@@ -718,7 +529,7 @@ function PreviewBody(props: {
         />
       </If>
       <If when={activeView() === "quicklook"}>
-        <QuickLookBody file={props.file} theme={props.theme} />
+        <QuickLookBody file={props.file} />
       </If>
       <If when={activeView() === "table"}>
         <Each of={[props.file().path]} key={(p) => p}>
@@ -737,8 +548,7 @@ function PreviewBody(props: {
           lineHeight={Math.round(fontStyle().fontSize * 1.65)}
           styles={buildEditorThemeStyles(props.theme())}
           classes={{ line: "whitespace-nowrap" }}
-          style={{ backgroundColor: props.theme().ui.background }}
-          class="flex-1"
+          class="flex-1 bg-background"
         />
       </If>
       {/* The markdown preview WebView stays mounted once first shown: hiding
@@ -762,8 +572,8 @@ function PreviewBody(props: {
       <If when={activeView() === "mermaid"}>
         <Scroll
           testID="preview-mermaid"
-          class="flex-1 p-6"
-          style={{ backgroundColor: props.theme().ui.background }}
+          class="flex-1 bg-background"
+          contentClass="p-6"
         >
           <MermaidDiagramBlock
             code={() => props.file().text}
@@ -781,13 +591,13 @@ function PreviewBody(props: {
         />
       </If>
       <If when={activeView() === "image"}>
-        <ImageBody file={props.file} theme={props.theme} />
+        <ImageBody file={props.file} />
       </If>
       <If when={activeView() === "video"}>
         <VideoBody file={props.file} />
       </If>
       <If when={activeView() === "audio"}>
-        <AudioBody file={props.file} theme={props.theme} />
+        <AudioBody file={props.file} />
       </If>
       <If when={activeView() === "editor"}>
         <EditorBody
@@ -835,17 +645,13 @@ export function PreviewPane(props: PreviewPaneProps): JSX.Element {
   );
 
   return (
-    <View
-      class="flex-1"
-      style={{ backgroundColor: activeTheme().ui.background }}
-    >
-      <View class="hidden text-rose-400 text-emerald-300 text-fuchsia-300 text-stone-500 text-teal-300 text-amber-200 text-sky-300 text-orange-300 text-amber-300 text-purple-400 text-lime-300 text-orange-400 text-slate-500 text-cyan-300 text-blue-400 text-amber-400 text-violet-300 text-green-300 text-zinc-500 text-yellow-200 text-blue-300 text-pink-300 text-pink-400 text-emerald-400 text-red-400 text-yellow-300 text-sky-400 text-cyan-400 text-rose-300 text-teal-200 text-purple-300 text-indigo-300 text-red-600 text-blue-900 text-blue-600 text-emerald-700 text-amber-700 text-purple-700 text-blue-700 italic font-semibold" />
+    <View class="flex-1 bg-background">
       <MermaidRendererHost />
       <If when={props.file()}>
         {(currentFile) => (
           <View class="flex-1">
             <If when={findShown()}>
-              <FindBar findOpen={findOpen} findQuery={findQuery} theme={activeTheme} />
+              <FindBar findOpen={findOpen} findQuery={findQuery} />
             </If>
             <PreviewBody
               file={currentFile}

@@ -1,9 +1,10 @@
 // Aed's preferences: one set for every window, kept in Storage (DESIGN.md「术语与边界」).
 // Each signal has one owner, this module; windows read the accessors and change
 // them through the setters, so a theme picked in one window shows in all.
-import { computed, setColorScheme, signal, Storage, type Accessor } from "nsh";
+import { colorScheme, computed, setColorScheme, setTheme, signal, Storage, type Accessor } from "nsh";
 import { discoverTerminalEnvironment, type ShellProfile } from "./TerminalPane";
-import { DEFAULT_THEME_ID, EDITOR_THEMES, getThemeById, type EditorTheme } from "./themes";
+import { DEFAULT_THEME_ID, getThemeById, isKnownThemeId, THEME_CHOICES, type EditorTheme } from "./themes";
+import { nshThemeFor, schemeFor } from "./ui/theme";
 
 export const DEFAULT_FONT_FAMILY = "JetBrainsMono Nerd Font Mono";
 export const DEFAULT_FONT_SIZE = 13;
@@ -25,7 +26,10 @@ const recentSignal = signal<string[]>([]);
 export const fontFamily: Accessor<string> = fontFamilySignal;
 export const fontSize: Accessor<number> = fontSizeSignal;
 export const themeId: Accessor<string> = themeIdSignal;
-export const activeTheme: Accessor<EditorTheme> = computed(() => getThemeById(themeIdSignal()));
+/** The colors shown now: the theme picked, in the appearance shown (the system theme follows it). */
+export const activeTheme: Accessor<EditorTheme> = computed(() =>
+  getThemeById(themeIdSignal(), colorScheme())
+);
 export const defaultShell: Accessor<string> = defaultShellSignal;
 export const availableShells: Accessor<ShellProfile[]> = shellsSignal;
 export const recentWorkspaces: Accessor<string[]> = recentSignal;
@@ -54,16 +58,22 @@ export function resetFontSize(): void {
   Storage.setItem("aed.fontSize", String(DEFAULT_FONT_SIZE));
 }
 
+/** Show the theme `id` (an unknown one is the system theme) without saving it. */
+function showTheme(id: string): void {
+  const known = isKnownThemeId(id) ? id : DEFAULT_THEME_ID;
+  themeIdSignal.set(known);
+  setTheme(nshThemeFor(known));
+  setColorScheme(schemeFor(known));
+}
+
 export function selectTheme(nextId: string): void {
-  const resolved = getThemeById(nextId);
-  themeIdSignal.set(resolved.id);
-  setColorScheme(resolved.appearance);
-  Storage.setItem("aed.theme", resolved.id);
+  showTheme(nextId);
+  Storage.setItem("aed.theme", themeIdSignal());
 }
 
 export function cycleTheme(): void {
-  const idx = EDITOR_THEMES.findIndex((t) => t.id === themeIdSignal());
-  selectTheme(EDITOR_THEMES[(idx + 1) % EDITOR_THEMES.length].id);
+  const idx = THEME_CHOICES.findIndex((c) => c.id === themeIdSignal());
+  selectTheme(THEME_CHOICES[(idx + 1) % THEME_CHOICES.length].id);
 }
 
 export function setDefaultShell(next: string): void {
@@ -116,17 +126,32 @@ interface SavedPreferences {
   theme: string | null;
 }
 
+/**
+ * The saved font, size and theme, with Ghostty's font and size filling what
+ * is unset. Ghostty's `theme` names a terminal palette, not Aed's look: it no
+ * longer picks the app theme (DESIGN.md「术语与边界」 `aed.theme`).
+ */
 function applySavedThemeAndFont(
   saved: SavedPreferences,
-  ghostty: { fontFamily?: string; fontSize?: number; theme?: string }
+  ghostty: { fontFamily?: string; fontSize?: number }
 ): void {
   const family = saved.family || ghostty.fontFamily;
   if (family) fontFamilySignal.set(family);
   const size = resolveSavedFontSize(saved.size, ghostty.fontSize);
   if (size) fontSizeSignal.set(size);
-  const resolvedTheme = getThemeById(saved.theme || ghostty.theme || DEFAULT_THEME_ID);
-  themeIdSignal.set(resolvedTheme.id);
-  setColorScheme(resolvedTheme.appearance);
+  showTheme(saved.theme || DEFAULT_THEME_ID);
+}
+
+/**
+ * The theme saved before the macOS look (`aed.themeVersion` < 2) gives way to
+ * the system theme once: that release made it the default (I-022). A theme
+ * the user picks afterwards is kept.
+ */
+async function readSavedTheme(): Promise<string | null> {
+  if ((await Storage.getItem("aed.themeVersion")) === "2") return getStorageWithFallback("theme");
+  Storage.setItem("aed.themeVersion", "2");
+  Storage.removeItem("aed.theme");
+  return null;
 }
 
 let loading: Promise<void> | null = null;
@@ -141,7 +166,7 @@ export function loadPreferences(): Promise<void> {
     const [family, size, theme, savedShell] = await Promise.all([
       getStorageWithFallback("fontFamily"),
       getStorageWithFallback("fontSize"),
-      getStorageWithFallback("theme"),
+      readSavedTheme(),
       getStorageWithFallback("shell"),
       loadRecent(),
     ]);
