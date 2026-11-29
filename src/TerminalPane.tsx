@@ -452,6 +452,7 @@ function bridgeArgs(tab: TermTab, deps: SessionDeps): string[] {
   const app = untracked(() => deps.app());
   const size = tab.size ?? deps.lastSize();
   return [
+    "-I", // isolated: no module from the folder the shell starts in, no PYTHON* variables
     "-u",
     "-c",
     PTY_BRIDGE_PY,

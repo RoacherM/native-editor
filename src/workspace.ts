@@ -535,10 +535,41 @@ export function gitOverridesFor(localKeys: readonly string[]): string[] {
   });
 }
 
-/** Run git in `cwd` with the folder's own commands turned off (`gitOverridesFor`). */
+/** The config scopes a folder brings itself: `.git/config`, the files it includes, `config.worktree`. */
+const REPO_SCOPES = new Set(["local", "worktree"]);
+
+/**
+ * The folder's own command keys from `git config --show-scope --includes -z
+ * --name-only --get-regexp` (scope, key, scope, key, …), with the user's own
+ * global and system keys left out. Null when a key holds `=` or a line break:
+ * `-c` cuts at the first `=`, so such a key cannot be overridden and git must
+ * not run.
+ */
+export function repoCommandKeys(listing: string): string[] | null {
+  const fields = listing.split("\u0000");
+  const keys: string[] = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [scope, key] = [fields[i], fields[i + 1]];
+    if (!REPO_SCOPES.has(scope)) continue;
+    if (/[=\n]/.test(key)) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
+/**
+ * Run git in `cwd` with the folder's own commands turned off (`gitOverridesFor`).
+ * `--includes` follows `include.path` / `includeIf` in `.git/config`; a folder
+ * whose command keys cannot be overridden gets no git at all.
+ */
 async function runGit(args: string[], cwd: string): Promise<{ stdout: string }> {
-  const local = await process.run("git", ["config", "--local", "--name-only", "--get-regexp", REPO_COMMAND_KEYS], { cwd });
-  const keys = local.stdout.split("\n").map((k) => k.trim()).filter(Boolean);
+  const local = await process.run(
+    "git",
+    ["config", "--show-scope", "--includes", "-z", "--name-only", "--get-regexp", REPO_COMMAND_KEYS],
+    { cwd },
+  );
+  const keys = repoCommandKeys(local.stdout);
+  if (keys === null) throw new Error(`${cwd}: git config names a command Aed cannot turn off`);
   return process.run("git", [...gitOverridesFor(keys), ...args], { cwd });
 }
 
@@ -555,7 +586,7 @@ export async function readGitStatus(root: string): Promise<Record<string, GitSta
 /** The current branch name, or "" outside a repository. */
 async function readGitBranch(root: string): Promise<string> {
   try {
-    const result = await process.run("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: root });
+    const result = await runGit(["rev-parse", "--abbrev-ref", "HEAD"], root);
     return result.stdout.trim();
   } catch {
     return "";
@@ -719,7 +750,7 @@ const HEAD_SCRIPT =
 
 /** The first `count` bytes of a file (fs/promises has no partial read; python3 is granted). */
 async function readFileHead(filePath: string, count: number): Promise<Uint8Array> {
-  const result = await process.run("python3", ["-c", HEAD_SCRIPT, filePath, String(count)], {
+  const result = await process.run("python3", ["-I", "-c", HEAD_SCRIPT, filePath, String(count)], {
     cwd: execCwd(),
   });
   if (result.code !== 0) throw new Error(result.stderr.trim() || `cannot read ${filePath}`);

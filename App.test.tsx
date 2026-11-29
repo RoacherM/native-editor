@@ -44,6 +44,7 @@ import {
   externalFileCandidates,
   folderPathOf,
   gitOverridesFor,
+  repoCommandKeys,
   isBehindDisk,
   normalizeExternalFilePath,
   parseOpenLink,
@@ -2195,6 +2196,46 @@ describe("races and silent failures (I-017)", () => {
     }
   });
 
+  test("git config the folder pulls in by include.path or keeps per worktree runs nothing either", async () => {
+    const setup = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    const { dir, remove } = await makeScratch((d) => [
+      `printf 'V1\\n' > ${d}/note.txt`,
+      `git -C ${d} init -q`,
+      `git -C ${d} add -A`,
+      `git -C ${d} -c user.name=t -c user.email=t@t commit -qm init`,
+      `printf '*.txt filter=evil\\n' > ${d}/.gitattributes`,
+      `git config -f ${d}/.git/evil.cfg filter.evil.clean 'touch ${d}/INCLUDED_RAN; cat'`,
+      `git -C ${d} config include.path evil.cfg`,
+      `git -C ${d} config extensions.worktreeConfig true`,
+      `git -C ${d} config --worktree core.fsmonitor 'touch ${d}/WORKTREE_RAN #'`,
+      `printf 'V2\\n' > ${d}/note.txt`,
+      `touch -t 202001010000 ${d}/note.txt`,
+    ]);
+    try {
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: dir } },
+      });
+      await app.waitFor("text:note.txt");
+      await app.press("id:sidebar-filter-changed");
+      await app.waitFor("text:note.txt");
+      await runInTerminal(setup, `ls ${dir} | grep -c _RAN | sed 's/^/RAN_/'`, "MARKERS_COUNTED");
+      expect(setup.texts().some((t) => t.includes("RAN_0"))).toBe(true);
+    } finally {
+      await remove();
+    }
+  });
+
+  test("the folder's git command keys come from every file its config reads; odd names stop git", () => {
+    expect(repoCommandKeys("local\u0000core.fsmonitor\u0000worktree\u0000filter.x.clean\u0000global\u0000filter.lfs.clean\u0000"))
+      .toEqual(["core.fsmonitor", "filter.x.clean"]);
+    expect(repoCommandKeys("")).toEqual([]);
+    expect(repoCommandKeys("local\u0000filter.a=b.clean\u0000")).toBeNull();
+    expect(repoCommandKeys("local\u0000filter.a\nb.clean\u0000")).toBeNull();
+  });
+
   test("a launch with a folder adds it to Recent and keeps the others", async () => {
     const app = await open("./App.tsx", {
       platform: "macos",
@@ -2702,6 +2743,27 @@ describe("terminal: xterm WebView, frame protocol & PTY bridge (I-019)", () => {
     await app.waitUntil(() => showsText(app, `aed: terminal home ${link} is not a folder of this user`), { timeout: 8000 });
     await app.waitUntil(() => showsText(app, "[1: zsh] session ended (exit 1)"), { timeout: 8000 });
     await runInTerminal(setup, `rm -f ${link}`, "LINK_GONE");
+  });
+
+  test("python3 never imports a module from the folder the terminal starts in", async () => {
+    const setup = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    const { dir, remove } = await makeScratch((d) => [
+      `printf 'open("${d}/BASE64_RAN", "w")\\n' > ${d}/base64.py`,
+    ]);
+    try {
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: dir } },
+      });
+      await runInTerminal(app, "pwd", "IN_FOLDER");
+      expect(showsText(app, `/private${dir}`)).toBe(true); // /tmp is /private/tmp
+      await runInTerminal(setup, `ls ${dir} | grep -c _RAN | sed 's/^/RAN_/'`, "MARKERS_COUNTED");
+      expect(setup.texts().some((t) => t.includes("RAN_0"))).toBe(true);
+    } finally {
+      await remove();
+    }
   });
 
   test("a resize from the page reaches the shell as its terminal size", async () => {
