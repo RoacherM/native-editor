@@ -15,7 +15,7 @@ import { GalleryWindow } from "./src/screens/Gallery";
 import { SettingsWindow } from "./src/screens/Settings";
 import {
   activeWindow,
-  askEachWindowThenQuit,
+  createQuit,
   batchArrivals,
   editorWindows,
   nextWindowId,
@@ -62,17 +62,17 @@ function App(): JSX.Element {
         ...EDITOR_WINDOW_OPTIONS,
       });
     },
+    // `Window.open` of an open id returns it where it is: focus brings it forward.
     openSettings: () => {
-      Window.open(SettingsWindow, { id: "settings", ...SETTINGS_WINDOW_OPTIONS });
+      Window.open(SettingsWindow, { id: "settings", ...SETTINGS_WINDOW_OPTIONS }).focus();
     },
     openGallery: () => {
-      Window.open(GalleryWindow, { id: "ui-gallery", ...SETTINGS_WINDOW_OPTIONS, title: "UI Gallery", defaultSize: { width: 760, height: 720 } });
+      Window.open(GalleryWindow, { id: "ui-gallery", ...SETTINGS_WINDOW_OPTIONS, title: "UI Gallery", defaultSize: { width: 760, height: 720 } }).focus();
     },
-    quit: () =>
-      askEachWindowThenQuit(editorWindows(), {
-        quit: quitNow,
-        cancel: () => Application.cancelQuitRequest(),
-      }),
+    quit: createQuit(editorWindows, {
+      quit: quitNow,
+      cancel: () => Application.cancelQuitRequest(),
+    }),
   };
   if (desktopAvailable) {
     // Logout, restart and shutdown ask about unsaved tabs too.

@@ -86,6 +86,20 @@ export async function openFromOutside(
 }
 
 
+/**
+ * ⌘W: closes the focused window when it is one of the app's own panels
+ * (Settings, the UI gallery), as macOS closes any window in front; else the
+ * active editor window's tab.
+ */
+function closeCurrent(app: AppShell): void {
+  const front = desktopAvailable ? focusedWindow() : null;
+  if (front && PANEL_WINDOWS.has(front.id)) front.close();
+  else app.withActive((w) => w.actions.closeCurrent());
+}
+
+/** The windows that are not editor windows (App.tsx opens them by these ids). */
+const PANEL_WINDOWS = new Set(["settings", "ui-gallery"]);
+
 /** The menu bar, for the whole app; each item acts on the window that is active. */
 export function setupApplicationMenu(app: AppShell): void {
   if (!desktopAvailable) return;
@@ -120,7 +134,7 @@ export function setupApplicationMenu(app: AppShell): void {
           { label: "Quick Open…", shortcut: "mod+p", onSelect: on((a) => a.openQuickOpen()) },
           { type: "separator" },
           { label: "Save", shortcut: "mod+s", onSelect: on((a) => a.saveCurrent()) },
-          { label: "Close Tab", shortcut: "mod+w", onSelect: on((a) => a.closeCurrent()) },
+          { label: "Close Tab", shortcut: "mod+w", onSelect: () => closeCurrent(app) },
           { label: "Close Folder", shortcut: "mod+shift+w", onSelect: on((a) => a.closeFolder()) },
         ],
       },
@@ -169,7 +183,7 @@ export function bindAppShortcuts(app: AppShell): () => void {
     "mod+j": on((a) => a.toggleTerminal()),
     "ctrl+`": on((a) => a.toggleTerminal()),
     "mod+s": on((a) => a.saveCurrent()),
-    "mod+w": on((a) => a.closeCurrent()),
+    "mod+w": () => closeCurrent(app),
     "mod+shift+w": on((a) => a.closeFolder()),
     "mod+shift+n": () => app.openWindow({ root: "", files: [] }),
     "mod+o": on((a) => a.openFolder()),

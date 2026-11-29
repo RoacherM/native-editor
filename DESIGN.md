@@ -76,7 +76,7 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 | `src/editor/commands.ts`、`src/editor/fileIcon.ts` | `BUILT_IN_COMMANDS`, `COMMAND_HANDLERS`, `createAppActions`；`iconForFileName` | 命令面板的命令；文件用哪个图标 |
 | `src/screens/Welcome.tsx`、`Settings.tsx`、`Gallery.tsx` | `WelcomePanel`, `SettingsWindow`, `GalleryWindow` | 欢迎页、设置窗口、`ui` 组件陈列 |
 | `src/ui/` | 见「界面设计语言（macOS）」组件库 | Aed 的 token、动效、文字刻度与全部样式化控件；功能代码只从这里取控件 |
-| `src/windows.ts` | `registerWindow`, `activeWindow`, `noteWindowFocus`, `editorWindows`, `nextWindowId`, `planExternalOpen`, `askEachWindowThenQuit`, `AppActions`, `WindowLaunch` | 打开的窗口登记表；菜单与快捷键作用于哪个窗口；外部打开的一批文件 / 文件夹去哪个窗口（纯函数）；退出前逐个窗口问未保存。见「窗口与外部打开」 |
+| `src/windows.ts` | `registerWindow`, `activeWindow`, `noteWindowFocus`, `editorWindows`, `nextWindowId`, `planExternalOpen`, `createQuit`, `batchArrivals`, `queueRuns`, `AppActions`, `WindowLaunch` | 打开的窗口登记表；菜单与快捷键作用于哪个窗口；外部打开的一批文件 / 文件夹去哪个窗口（纯函数）、怎么成批、一次一个；退出前逐个窗口问未保存。见「窗口与外部打开」 |
 | `src/preferences.ts` | `fontFamily`, `fontSize`, `themeId`, `activeTheme`, `defaultShell`, `availableShells`, `recentWorkspaces` 及其 setter、`rememberWorkspace`, `loadPreferences`, `parseRecentWorkspaces` | 所有窗口共用的偏好（`Storage` `aed.*` 键）：信号只归本模块，窗口读 accessor、经 setter 改，一个窗口换主题所有窗口跟着变；`loadPreferences` 整个 App 只读一次 |
 | `src/session.ts` | `WINDOW_TRANSITIONS`, `deriveWindowMode`, `deriveEditorSurface`, `planWorkspaceIntent`, `externalOpenKeepsTree`, `decideGuard`, `unsavedQuestion`, `nextActiveAfterClose`, `canToggleSidebar`, `serialize` | 窗口会话状态机的纯规则（无 I/O）：窗口模式、编辑区显示内容、工作区打开/关闭计划、外部文件是否保留文件树、未保存确认框（含按动作区分的问句）与关 Tab 后的激活项；`serialize` 让一个异步任务的运行不重叠（磁盘比对用它）。见「状态机清单」 |
 | `src/saving.ts` | `saveInStore`, `settleSavedCopy`, `describeFailure` | 一个 Tab 的保存规则，store 与写盘函数由 App 传入（可无 I/O 测试）：只存脏且可保存的副本、写入期间的输入不丢、关掉的 Tab 不写回、失败记在副本上不抛错。见「状态机清单」#4 |
@@ -195,7 +195,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 - **菜单栏与快捷键只有一份**，作用于「当前窗口」（`activeWindow`）：有焦点的那个，否则最后一个有过焦点的，否则最新的。只认 Aed 登记过的窗口（无头测试有一个宿主窗口 `"main"`，`focusedWindow()` 可能是它）。File 菜单有 `New Window`（`⌘⇧N`），另有标准 Window 菜单（`minimize` / `zoom`）。
 - **外部打开**：Finder 双击、拖到 Dock 图标、「打开方式」走 `nsh.json` `fileTypes` → `Application.on("openFiles")`（绝对路径，冷启动的那批也会补发）。macOS 把 Finder 一起打开的文件**一个文件一个事件**发来（2026-11-28 打包实测），所以连续到达、间隔不超过 120ms 的算同一批（`batchArrivals`，`OPEN_BATCH.quietMs`：每到一个重新计时；一批最长等 1 秒 `maxMs`，一直有文件到也照样打开）；两次外部打开按到达顺序一个接一个处理（`queueRuns`），后一次看到的是前一次处理完的窗口，不会两次都选中同一个空窗口（I-025）；命令行带行列走 `aed://open` 链接（见「术语与边界」URL scheme）。两条都进 `openFromOutside`：逐个解析引用（`resolveExternalFileReference`），再由 `planExternalOpen` 决定去处——一批里的文件作为同一窗口的 Tab 一起打开（无文件树，I-007），每个文件夹单独一个窗口；正显示开屏页（`home`）的窗口接下第一份（优先当前窗口），其余开新窗口。找不到的引用照样当文件处理，由它所在的窗口显示「Could not open」。链接里的文件夹不打开（只记一条 `console.warn`）。拖到窗口上的文件仍按「窗口会话」的 `drop-file` 在本窗口打开。
 - **关窗**：窗口 `closeOnPress: false`，红色关闭按钮触发 `closePress` → 有脏 Tab 先问「before closing the window?」→ `win.close()`。关掉的是最后一个 Aed 窗口时随即退出（`quitNow`），与多窗口之前「关窗即退出」一致（`nsh 0.6.1` 没有 `setQuitMode`，网站文档里的 `lastWindowClosed` 是更新的版本）。
-- **退出**：菜单 `{ role: "quit" }`（`⌘Q`）、Dock 的「退出」、命令面板 `File: Quit Aed`，以及 `setQuitRequestOptions({ system: true })` 打开后的注销 / 重启 / 关机，都到 `Application.on("quitRequest")` → `askEachWindowThenQuit`：有脏 Tab 的窗口逐个提到前面问「before quitting?」，全部放行才 `Application.quit()`；任何一个 `Cancel`（或那个窗口已经有确认框）就 `Application.cancelQuitRequest()`。系统请求 110 秒没回答由 NSH 自动取消。
+- **退出**：菜单 `{ role: "quit" }`（`⌘Q`）、Dock 的「退出」、命令面板 `File: Quit Aed`，以及 `setQuitRequestOptions({ system: true })` 打开后的注销 / 重启 / 关机，都到 `Application.on("quitRequest")` → `createQuit`：有脏 Tab 的窗口逐个提到前面问「before quitting?」，全部放行才 `Application.quit()`；任何一个 `Cancel`（或那个窗口已经有别的确认框）就 `Application.cancelQuitRequest()`。每问完一个窗口重新读窗口列表：期间关掉的不再问，期间改脏的也会问；正在问的时候再来一次退出（再按 `⌘Q`、Dock 退出）算同一次退出，不会把它取消（I-026）。系统请求 110 秒没回答由 NSH 自动取消。
 - 窗口标题是文件夹名，没有文件夹时是当前文件名，都没有时是 `Aed`；有脏 Tab 时加 ` — Edited`（`windowTitle`）。只给人看，没有程序读它。
 
 ## 打包与安装
@@ -233,7 +233,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 | `IconButton` | `Button` | 方形，`label` 同时是读屏名与提示；`selected` 表示面板开着 |
 | `Hint`（提示气泡） | `Tooltip` | 名称 + 快捷键 |
 | `Segmented` | `Tabs` / `Tab` | 一个选中块滑到所选项（Tabs 自带弹簧） |
-| `DocumentTabs` | `Tabs` / `Tab` | 编辑器与终端的标签；选中标签是一块凸起的面；关闭按钮在选中与悬停时显示，`⌘W` 与右键菜单可关任意标签 |
+| `DocumentTabs` | `Tabs` / `Tab` | 编辑器与终端的标签；选中标签是一块凸起的面；关闭按钮在选中与悬停时显示，`⌘W` 与右键菜单可关任意标签。`Close Other Tabs` 先关干净的，未保存的一起问一次。设置 / 组件陈列窗口在前面时 `⌘W` 关的是那个窗口（`src/app/shell.ts` `closeCurrent`）；`⌘,` 把已开的设置窗口提到前面 |
 | `Select` | `Select` | macOS 弹出按钮：列表与触发器同宽、盖在触发器上 |
 | `FileTree` | `Tree` | 展开箭头旋转、图标、名称、git 字母（M 橙、A/U 绿、D 红、R 蓝） |
 | `CommandMenu` | `Dialog` + `Command` | Quick Open 与命令面板，玻璃面板，靠近窗口顶部 |

@@ -130,25 +130,40 @@ export function planExternalOpen(
 }
 
 /**
- * Quit once every window with unsaved tabs has been asked, one window at a
- * time, each brought to the front first. A Cancel, or a window already
- * showing a prompt, cancels the quit.
+ * The app's quit: every window with unsaved tabs is asked, one at a time,
+ * each brought to the front first; then `answer.quit`. A Cancel, or a window
+ * already showing a prompt, cancels it (`answer.cancel`). The windows are read
+ * again at each step: one closed while another asked is not asked, one edited
+ * meanwhile is. A quit asked for while one is asking (⌘Q again, the Dock's
+ * Quit) is that same quit, not a second one.
  */
-export function askEachWindowThenQuit(
-  windows: readonly EditorWindowHandle[],
+export function createQuit(
+  windows: () => readonly EditorWindowHandle[],
   answer: { quit: () => void; cancel: () => void }
-): void {
-  const asking = windows.filter((w) => w.dirtyPaths().length > 0);
-  const ask = (i: number): void => {
-    if (i >= asking.length) {
-      answer.quit();
+): () => void {
+  let asking = false;
+  const finish = (end: () => void) => {
+    asking = false;
+    end();
+  };
+  const askNext = (asked: ReadonlySet<string>): void => {
+    const next = windows().find((w) => !asked.has(w.id) && w.dirtyPaths().length > 0);
+    if (!next) {
+      finish(answer.quit);
       return;
     }
-    asking[i].focus();
-    const decision = asking[i].askBeforeQuit(() => ask(i + 1), answer.cancel);
-    if (decision === "busy") answer.cancel();
+    next.focus();
+    const decision = next.askBeforeQuit(
+      () => askNext(new Set([...asked, next.id])),
+      () => finish(answer.cancel)
+    );
+    if (decision === "busy") finish(answer.cancel);
   };
-  ask(0);
+  return () => {
+    if (asking) return;
+    asking = true;
+    askNext(new Set());
+  };
 }
 
 /** Timers for `batchArrivals`; tests give a fake clock. */
@@ -215,3 +230,4 @@ export function queueRuns(): (task: () => Promise<void>) => Promise<void> {
     return run;
   };
 }
+

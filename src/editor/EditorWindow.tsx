@@ -354,6 +354,16 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
     withUnsavedGuard("close-tab", isDirty ? [filePath] : [], () => performCloseTab(filePath));
   };
 
+  /** Close every tab but `keep`: the clean ones at once, the unsaved ones after one prompt about all of them. */
+  const closeOtherTabs = (keep: string) => {
+    const others = openTabs().filter((p) => p !== keep);
+    const dirty = others.filter((p) => !!loadedFiles()[p]?.dirty);
+    for (const p of others) if (!dirty.includes(p)) performCloseTab(p);
+    withUnsavedGuard("close-tab", dirty, () => {
+      for (const p of dirty) performCloseTab(p);
+    });
+  };
+
   const handleOpenFolder = async () => {
     const chosen = await pickWorkspaceFolder(workspaceRoot());
     if (!chosen) return;
@@ -558,9 +568,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
                 selectedPath.set(p);
               }}
               onClose={closeTab}
-              onCloseOthers={(keep) => {
-                for (const p of openTabs()) if (p !== keep) closeTab(p);
-              }}
+              onCloseOthers={closeOtherTabs}
             />
             <ResizablePanelGroup axis="vertical" class="flex-1 min-h-0 overflow-hidden" handleClass={DIVIDER}>
               <ResizablePanel minSize={200} class="flex-1 flex-col min-h-0 overflow-hidden bg-background">

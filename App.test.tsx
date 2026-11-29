@@ -53,7 +53,7 @@ import {
 } from "./src/workspace";
 import {
   activeWindow,
-  askEachWindowThenQuit,
+  createQuit,
   batchArrivals,
   queueRuns,
   editorWindows,
@@ -1478,16 +1478,16 @@ describe("quit guard (I-016)", () => {
     });
     const answer = { quit: () => log.push("quit"), cancel: () => log.push("cancel") };
 
-    askEachWindowThenQuit([fake("a", ["/x"], "save"), fake("b", [], "save"), fake("c", ["/y"], "save")], answer);
+    createQuit(() => [fake("a", ["/x"], "save"), fake("b", [], "save"), fake("c", ["/y"], "save")], answer)();
     expect(log).toEqual(["focus a", "ask a", "focus c", "ask c", "quit"]);
     log.length = 0;
-    askEachWindowThenQuit([fake("a", ["/x"], "cancel"), fake("c", ["/y"], "save")], answer);
+    createQuit(() => [fake("a", ["/x"], "cancel"), fake("c", ["/y"], "save")], answer)();
     expect(log).toEqual(["focus a", "ask a", "cancel"]);
     log.length = 0;
-    askEachWindowThenQuit([fake("a", ["/x"], "busy")], answer);
+    createQuit(() => [fake("a", ["/x"], "busy")], answer)();
     expect(log).toEqual(["focus a", "ask a", "cancel"]);
     log.length = 0;
-    askEachWindowThenQuit([fake("a", [], "save")], answer);
+    createQuit(() => [fake("a", [], "save")], answer)();
     expect(log).toEqual(["quit"]);
   });
 
@@ -1545,6 +1545,111 @@ describe("quit guard (I-016)", () => {
     expect(windowTitle("", false)).toBe("Aed");
     expect(windowTitle("native-editor", false)).toBe("native-editor");
     expect(windowTitle("README.md", true)).toBe("README.md — Edited");
+  });
+
+  test("Close Other Tabs closes the clean ones at once and asks once about all the unsaved ones", async () => {
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+    });
+    for (const name of ["main.ts", "guide.md", "README.md", "metrics.csv"]) {
+      await app.press(`text:${name}`);
+      await app.waitFor(`id:tab-select-${name}`);
+    }
+    for (const name of ["main.ts", "guide.md"]) {
+      await app.press(`id:tab-select-${name}`);
+      if (name === "guide.md") await app.press("id:mode-source");
+      await app.waitFor("id:preview-editor");
+      await app.type("id:preview-editor", "// unsaved\n");
+    }
+    answerAlerts(app, "Don't Save");
+    await app.rightClick("id:tab-select-README.md");
+    await app.chooseMenuItem("Close Other Tabs");
+    await app.waitUntil(() => !app.shows("id:tab-select-guide.md"), { timeout: 2000 });
+    expect(app.dialogs().length).toBe(1);
+    expect(lastAlertTitle(app)).toBe("Save changes to main.ts, guide.md before closing?");
+    for (const gone of ["main.ts", "guide.md", "metrics.csv"]) expect(app.shows(`id:tab-select-${gone}`)).toBe(false);
+    expect(app.shows("id:tab-select-README.md")).toBe(true);
+  });
+
+  test("a second quit while the first is asking is the same quit, not a cancel", () => {
+    const log: string[] = [];
+    let proceed = () => undefined as void;
+    let prompting = false; // as the window's own guard: busy while its alert is open
+    const win: EditorWindowHandle = {
+      id: "a",
+      mode: () => "workspace",
+      actions: {} as AppActions,
+      openFiles: async () => undefined,
+      openFolder: () => undefined,
+      dirtyPaths: () => ["/x"],
+      askBeforeQuit: (onProceed) => {
+        log.push("ask");
+        if (prompting) return "busy";
+        prompting = true;
+        proceed = () => {
+          prompting = false;
+          onProceed();
+        };
+        return "confirm";
+      },
+      focus: () => undefined,
+    };
+    const quit = createQuit(() => [win], { quit: () => log.push("quit"), cancel: () => log.push("cancel") });
+    quit();
+    quit(); // ⌘Q again, or the Dock's Quit, while the alert is open
+    expect(log).toEqual(["ask"]);
+    proceed();
+    expect(log).toEqual(["ask", "quit"]);
+    quit(); // a quit after the first ended asks again
+    expect(log).toEqual(["ask", "quit", "ask"]);
+  });
+
+  test("a quit reads the windows at each step: one closed meanwhile is skipped, one edited meanwhile is asked", () => {
+    const log: string[] = [];
+    const proceeds: (() => void)[] = [];
+    const dirty: Record<string, string[]> = { a: ["/x"], b: [], c: ["/z"] };
+    let open = ["a", "b", "c"];
+    const win = (id: string): EditorWindowHandle => ({
+      id,
+      mode: () => "workspace",
+      actions: {} as AppActions,
+      openFiles: async () => undefined,
+      openFolder: () => undefined,
+      dirtyPaths: () => dirty[id],
+      askBeforeQuit: (onProceed) => {
+        log.push(`ask ${id}`);
+        proceeds.push(onProceed);
+        return "confirm";
+      },
+      focus: () => undefined,
+    });
+    const quit = createQuit(() => open.map(win), { quit: () => log.push("quit"), cancel: () => log.push("cancel") });
+    quit();
+    dirty.b = ["/y"]; // edited while a's alert is open
+    open = ["a", "b"]; // c closed meanwhile
+    proceeds.shift()!();
+    proceeds.shift()!();
+    expect(log).toEqual(["ask a", "ask b", "quit"]);
+  });
+
+  test("⌘W with Settings in front closes Settings, not a tab behind it", async () => {
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+    });
+    await app.press("text:main.ts");
+    await app.waitFor("id:tab-select-main.ts");
+    await app.keyboard.press("mod+,");
+    await app.waitFor("id:font-settings-dialog");
+    await app.waitUntil(() => app.window("settings").state()?.focused === true, { timeout: 2000 });
+    await app.keyboard.press("mod+w");
+    await app.waitUntil(() => app.window("settings").state() === null, { timeout: 2000 });
+    expect(app.shows("id:tab-select-main.ts")).toBe(true);
   });
 
   test("quitting with nothing unsaved quits at once", async () => {
