@@ -60,6 +60,8 @@ export interface TerminalPaneProps {
   shellPath?: Accessor<string>;
   theme?: Accessor<EditorTheme>;
   onShellChange?: (shellPath: string) => void;
+  /** The last tab was closed: the window hides the panel. */
+  onLastClosed: () => void;
 }
 
 export interface ExternalTerminalApp {
@@ -700,17 +702,25 @@ function addTab(model: TerminalModel, shell: ShellProfile): void {
   focusTerminal(model);
 }
 
-/** Close a tab and its shell; the last tab closing opens a new one at once. */
-function closeTab(model: TerminalModel, id: number): void {
+/**
+ * Close a tab and its shell. Closing the last one closes the panel
+ * (`onLastClosed`): a new tab takes its place in the same update, so the
+ * list is never empty (the toolbar and mirror read the active tab), and its
+ * shell starts when the panel shows again (`startShown`).
+ */
+function closeTab(model: TerminalModel, id: number, onLastClosed: () => void): void {
   disposeSession(id, model.sessions);
   inject(model.page, pageCall("close", id));
   const remaining = untracked(() => model.tabs()).filter((tab) => tab.id !== id);
-  model.tabs.set(remaining);
-  if (untracked(() => model.activeId()) !== id) return;
   if (remaining.length === 0) {
-    addTab(model, untracked(() => model.selectedShell()));
+    const fresh = createTermTab(model.nextId(), untracked(() => model.selectedShell()));
+    model.tabs.set([fresh]);
+    model.activeId.set(fresh.id);
+    onLastClosed();
     return;
   }
+  model.tabs.set(remaining);
+  if (untracked(() => model.activeId()) !== id) return;
   model.activeId.set(remaining[remaining.length - 1].id);
   focusTerminal(model);
 }
@@ -818,6 +828,7 @@ function TerminalToolbar(props: {
   activeTab: Accessor<TermTab>;
   shellItems: Accessor<SelectItem[]>;
   onPick: (shellPath: string | undefined) => void;
+  onLastClosed: () => void;
 }): JSX.Element {
   const tabs = computed(() =>
     props.model.tabs().map((tab) => ({ id: String(tab.id), label: tab.title(), icon: "terminal" as const, dirty: false }))
@@ -833,7 +844,7 @@ function TerminalToolbar(props: {
           props.model.activeId.set(Number(id));
           focusTerminal(props.model);
         }}
-        onClose={(id) => closeTab(props.model, Number(id))}
+        onClose={(id) => closeTab(props.model, Number(id), props.onLastClosed)}
       />
       <IconButton
         testID="terminal-add-btn"
@@ -956,6 +967,7 @@ export function TerminalPane(props: TerminalPaneProps): JSX.Element {
           props.onShellChange?.(shell.path);
           pickShell(model, shell);
         }}
+        onLastClosed={props.onLastClosed}
       />
 
       <View class="flex-1 bg-background">

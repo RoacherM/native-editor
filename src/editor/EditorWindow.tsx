@@ -637,6 +637,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
                   shellPath={defaultShell}
                   theme={activeTheme}
                   onShellChange={setDefaultShell}
+                  onLastClosed={() => terminalOpen.set(false)}
                 />
               </ResizablePanel>
             </ResizablePanelGroup>

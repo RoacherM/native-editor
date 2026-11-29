@@ -3006,6 +3006,17 @@ describe("terminal: xterm WebView, frame protocol & PTY bridge (I-019)", () => {
     }
   });
 
+  test("closing the last terminal tab closes the panel; opening it again starts a new shell", async () => {
+    const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    await runInTerminal(app, "true", "FIRST_SHELL");
+    const title = app.texts().find((t) => t.startsWith("1: "))!;
+    await app.press(`id:term-close-${title}`);
+    await app.waitUntil(() => !app.shows("id:terminal-pane"), { timeout: 2000 });
+    await runInTerminal(app, "true", "SECOND_SHELL"); // reopens the panel (titlebar toggle)
+    expect(app.texts().some((t) => t.startsWith("2: "))).toBe(true);
+    expect(app.texts().some((t) => t.startsWith("1: "))).toBe(false);
+  });
+
   test("a resize from the page reaches the shell as its terminal size", async () => {
     const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
     await runInTerminal(app, "stty size", "SIZE_FIRST");
