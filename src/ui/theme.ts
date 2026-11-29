@@ -71,7 +71,8 @@ export function themeTokens(t: EditorTheme): Record<string, string> {
   const dark = t.appearance === "dark";
   const fg = ui.foreground;
   const chrome = ui.chrome ?? ui.sidebar;
-  const onPrimary = contrast(PAPER, ui.accent) >= contrast(INK, ui.accent) ? PAPER : mix(INK, ui.accent, 0.1);
+  // White on the accent as macOS draws it (bold control text needs 3:1), else ink for pale accents.
+  const onPrimary = contrast(PAPER, ui.accent) >= 3 ? PAPER : mix(INK, ui.accent, 0.1);
   const destructive = ui.destructive ?? SYSTEM_RED[t.appearance];
   const statusBar = ui.statusBar ?? chrome;
   const muted = readable(ui.mutedForeground, fg, [ui.background, chrome, ui.card]);
@@ -106,7 +107,7 @@ export function themeTokens(t: EditorTheme): Record<string, string> {
     "sidebar-ring": withAlpha(ui.accent, 0.55),
     chrome,
     "chrome-foreground": fg,
-    // Interaction washes, one hue at rising strength (DESIGN.md「组件规范」).
+    // Interaction washes, one hue at rising strength (DESIGN.md「组件库（`src/ui/`）」).
     hover: withAlpha(fg, dark ? 0.08 : 0.06),
     pressed: withAlpha(fg, dark ? 0.16 : 0.12),
     selected: withAlpha(fg, dark ? 0.12 : 0.09),

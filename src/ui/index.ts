@@ -1,4 +1,4 @@
-// Aed's `ui` layer (DESIGN.md「组件库」): features import controls from here,
+// Aed's `ui` layer (DESIGN.md「组件库（`src/ui/`）」): features import controls from here,
 // never from nsh/base, and never style controls themselves.
 export { Button, Hint, IconButton, Kbd, type ButtonSize, type ButtonVariant } from "./button";
 export { ask, Banner, showContextMenu, type BannerTone, type MenuItem } from "./feedback";

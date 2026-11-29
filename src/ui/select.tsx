@@ -1,4 +1,4 @@
-// A pop-up button (DESIGN.md「组件规范」): nsh/base `Select`, its list as wide
+// A pop-up button (DESIGN.md「组件库（`src/ui/`）」): nsh/base `Select`, its list as wide
 // as the trigger and opening over it as macOS pop-up buttons do.
 import { Text, View, type JSX } from "nsh";
 import { Select as BaseSelect, type SelectItem } from "nsh/base";

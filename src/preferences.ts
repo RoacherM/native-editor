@@ -6,7 +6,8 @@ import { discoverTerminalEnvironment, type ShellProfile } from "./TerminalPane";
 import { DEFAULT_THEME_ID, getThemeById, isKnownThemeId, THEME_CHOICES, type EditorTheme } from "./themes";
 import { nshThemeFor, schemeFor } from "./ui/theme";
 
-export const DEFAULT_FONT_FAMILY = "JetBrainsMono Nerd Font Mono";
+/** Every Mac has Menlo; a font that is not installed would fall back to a proportional one. */
+export const DEFAULT_FONT_FAMILY = "Menlo";
 export const DEFAULT_FONT_SIZE = 13;
 const MIN_FONT_SIZE = 9;
 const MAX_FONT_SIZE = 28;

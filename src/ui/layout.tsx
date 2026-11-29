@@ -194,8 +194,11 @@ export function ChoiceCard(props: {
       onPress={props.onPress}
       class={`group items-center gap-1.5 p-1 rounded-(--radius-lg) focus-visible:ring-2 focus-visible:ring-ring ${TRANSITION.fast} ${PRESS.control}`}
     >
-      <View class="rounded-(--radius) overflow-hidden border border-border group-selected:ring-2 group-selected:ring-primary group-selected:ring-offset-2 group-selected:ring-offset-card">
-        {props.children}
+      {/* The chosen card's frame: a 2pt band of the accent around a 1pt gap (concentric radii). */}
+      <View class={`p-[3px] rounded-[9px] bg-transparent group-selected:bg-primary group-hover:bg-hover group-selected:group-hover:bg-primary ${TRANSITION.fast}`}>
+        <View class="p-px rounded-[7px] bg-card">
+          <View class="rounded-(--radius) overflow-hidden border border-border">{props.children}</View>
+        </View>
       </View>
       <Text class={`${TEXT.footnote} text-muted-foreground group-selected:text-foreground group-selected:font-medium`}>
         {props.label}

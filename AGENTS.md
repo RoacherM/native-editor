@@ -6,8 +6,10 @@ Lightweight macOS native editor, multi-format previewer (`code`, `markdown`, `me
 
 | 目录 / 文件 | 职责 | 放进这里的判断标准 |
 |---|---|---|
-| `App.tsx` | App 壳层（菜单栏、快捷键、退出、外部打开分发、开新窗口）与一个窗口的 `EditorWindow`（标题栏、可拖拽分栏、Tab 状态） | 改这行是在改顶层窗口布局/状态路由，还是具体面板内部渲染？ |
-| `src/` | 业务模块：`windows.ts`（窗口登记、外部打开去向、逐窗口退出确认）、`preferences.ts`（全 App 共用偏好）、`workspace.ts`（目录/Git/外部引用与 `aed://` 解析）、`classify.ts`（类型判定/CSV-JSONL/Hex/sips）、`PreviewPane.tsx`、`mermaid.tsx`、`Sidebar.tsx`、`TerminalPane.tsx`、`themes.ts`、`icons.tsx` | 纯解析逻辑与 I/O 外壳分离；读取或探测失败返回 `null`/`undefined`，不伪造空数据 |
+| `App.tsx` | 只有 App 根：窗口、设置窗口、组件陈列的接线 | 是在改有哪些窗口、怎么开，还是某个窗口里面？ |
+| `src/ui/` | **组件库**：token（`theme.ts`）、动效（`motion.ts`）、文字刻度、图标与全部样式化控件 | 是一个控件的样子或行为吗？功能代码只从这里取控件，不直接用 `nsh/base` 控件，不写颜色、圆角、字号；缺什么先在这里加变体 |
+| `src/app/`、`src/editor/`、`src/screens/` | 全 App 的菜单 / 快捷键 / 外部打开（`app/shell.ts`）；一个编辑窗口（`editor/`）；欢迎页、设置窗口、组件陈列（`screens/`） | 改的是全 App、一个窗口，还是一个独立页面？ |
+| `src/` | 业务模块：`windows.ts`（窗口登记、外部打开去向、逐窗口退出确认）、`preferences.ts`（全 App 共用偏好）、`workspace.ts`（目录/Git/外部引用与 `aed://` 解析）、`classify.ts`（类型判定/CSV-JSONL/Hex/sips）、`PreviewPane.tsx`、`mermaid.tsx`、`Sidebar.tsx`、`TerminalPane.tsx`、`themes.ts`（主题数据） | 纯解析逻辑与 I/O 外壳分离；读取或探测失败返回 `null`/`undefined`，不伪造空数据 |
 | `scripts/` | macOS 打包脚本（`package-macos.sh`，只包一层 `nsh package`）、命令行 `aed`（`aed://open` 链接）、可选的 UTI 默认程序注册（`set_default_handlers.m`）、vendored 运行时构建（`build-*-vendor.sh`） | 是在改签名、DMG、LaunchServices 关联、命令行入口或 vendored 运行时构建吗？`.app` 里不再加任何自编二进制 |
 | `vendor/` | 固定版本的第三方源码与锁文件（`vendor/markdown/package.json` + `bun.lock`）；**只有构建脚本会写 `src/markdownVendor.generated.ts`**，不手改生成物 | 是第三方依赖的版本、源码或重建吗？ |
 | `App.test.tsx` + `fixtures/` | `nsh test` 免预启动单测与桌面无头端到端契约测试及固定测试样本 | 不依赖外部服务、不改用户 `/Applications` 或配置即可跑通吗？ |
@@ -19,7 +21,7 @@ Lightweight macOS native editor, multi-format previewer (`code`, `markdown`, `me
   - 改 `src/classify.ts` / `src/PreviewPane.tsx` / `src/mermaid.tsx` → 读 `DESIGN.md「文件预览与 Mermaid 渲染契约」`
   - 改 `src/workspace.ts` / `scripts/` / `nsh.json` → 读 `DESIGN.md「术语与边界」` 与 `DESIGN.md「Finder 桥接与打包流水线」`
   - 改 `src/TerminalPane.tsx` → 读 `DESIGN.md「内置 PTY 终端与 Ghostty 配置探测」`
-  - 改界面样式、`src/themes.ts`、`src/icons.tsx`、`nsh.json` `theme` → 读 `DESIGN.md「界面设计语言（Industrial）」`
+  - 改界面样式、`src/ui/`、`src/themes.ts`、`nsh.json` `theme` → 读 `DESIGN.md「界面设计语言（macOS）」`（token、组件库、动效清单），并先读 skill `nsh-design-guides`；改完在命令面板 › Developer: Show UI Gallery 看浅色与深色
 - 待修问题与待办队列：`docs/issues/INDEX.md`
 - 历史归档：`docs/archive/`（**日常开发严禁读取**）
 

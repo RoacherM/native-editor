@@ -1,4 +1,4 @@
-// The `ui` gallery (DESIGN.md「组件库」): every component of src/ui in each
+// The `ui` gallery (DESIGN.md「组件库（`src/ui/`）」): every component of src/ui in each
 // variant, size and state, to review in light and dark before features use it.
 // Command palette › Developer: Show UI Gallery.
 import { Scroll, signal, Text, View, type JSX } from "nsh";

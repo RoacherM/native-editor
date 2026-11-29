@@ -172,7 +172,7 @@ export interface ThemeChoice {
 }
 
 export const EDITOR_THEMES: readonly EditorTheme[] = [
-  // DESIGN.md「界面设计语言（Industrial）」: paper, ink, one signal red, stone.
+  // DESIGN.md「界面设计语言（macOS）」: paper, ink, one signal red, stone.
   {
     id: "industrial-paper",
     name: "Industrial Paper",

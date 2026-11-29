@@ -1,4 +1,4 @@
-// The one icon component (DESIGN.md「图标」): lucide's nodes (icons.generated.ts)
+// The one icon component (DESIGN.md「组件库（`src/ui/`）」): lucide's nodes (icons.generated.ts)
 // stroked on a canvas in a token color, so a theme change redraws them.
 import { Canvas, Path2D, token, type Accessor, type Tokens } from "nsh";
 import { ICONS, type IconElement, type IconName } from "./icons.generated";

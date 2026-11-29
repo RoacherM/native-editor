@@ -1,4 +1,4 @@
-// Collections (DESIGN.md「组件规范」): the file tree a sidebar shows, and the
+// Collections (DESIGN.md「组件库（`src/ui/`）」): the file tree a sidebar shows, and the
 // command menu Quick Open and the palette float over the window.
 import { createMotion, Text, View, type JSX } from "nsh";
 import {

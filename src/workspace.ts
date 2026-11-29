@@ -511,14 +511,36 @@ function parseGitStatus(output: string): Record<string, GitStatusCode> {
   return map;
 }
 
+/** The commands a repository's own `.git/config` may name that `git status` and `git diff` run. */
+const REPO_COMMAND_KEYS =
+  "^(filter\\..+\\.(clean|smudge|process)|diff\\..+\\.(textconv|command)|core\\.fsmonitor)$";
+
+/**
+ * `-c` overrides that keep git from running commands the folder's own config
+ * names (I-023): a folder may come from anywhere, and its `.git/config` can
+ * make `git status` run a filter or an fsmonitor hook and `git diff` a
+ * textconv. Each one is replaced by a no-op (`cat`, or none). The user's own
+ * global config (Git LFS's filters) is left as it is.
+ */
+export function gitOverridesFor(localKeys: readonly string[]): string[] {
+  return localKeys.flatMap((key) => {
+    if (key === "core.fsmonitor") return ["-c", "core.fsmonitor=false"];
+    if (key.endsWith(".process")) return ["-c", `${key}=`];
+    return ["-c", `${key}=cat`];
+  });
+}
+
+/** Run git in `cwd` with the folder's own commands turned off (`gitOverridesFor`). */
+async function runGit(args: string[], cwd: string): Promise<{ stdout: string }> {
+  const local = await process.run("git", ["config", "--local", "--name-only", "--get-regexp", REPO_COMMAND_KEYS], { cwd });
+  const keys = local.stdout.split("\n").map((k) => k.trim()).filter(Boolean);
+  return process.run("git", [...gitOverridesFor(keys), ...args], { cwd });
+}
+
 /** Run `git status --porcelain=v1 -z -uall`; an empty map outside a repository. */
 export async function readGitStatus(root: string): Promise<Record<string, GitStatusCode>> {
   try {
-    const result = await process.run(
-      "git",
-      ["status", "--porcelain=v1", "-z", "-uall"],
-      { cwd: root },
-    );
+    const result = await runGit(["status", "--porcelain=v1", "-z", "-uall"], root);
     return parseGitStatus(result.stdout);
   } catch {
     return {};
@@ -659,13 +681,13 @@ export function relocateFile(file: LoadedFile, filePath: string, root: string): 
 export async function getFileDiffPatch(filePath: string, root: string): Promise<string> {
   const cwd = execCwd(root || path.dirname(filePath));
   try {
-    const headDiff = await process.run("git", ["diff", "HEAD", "--", filePath], { cwd });
+    const headDiff = await runGit(["diff", "--no-ext-diff", "HEAD", "--", filePath], cwd);
     if (headDiff.stdout.trim().length > 0) return headDiff.stdout;
   } catch {
     // HEAD may not exist yet; fall through to unstaged diff
   }
   try {
-    const unstaged = await process.run("git", ["diff", "--", filePath], { cwd });
+    const unstaged = await runGit(["diff", "--no-ext-diff", "--", filePath], cwd);
     return unstaged.stdout;
   } catch {
     return "";

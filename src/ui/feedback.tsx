@@ -1,4 +1,4 @@
-// Feedback (DESIGN.md「反馈与浮层」): an inline banner above the editor for a
+// Feedback (DESIGN.md「组件库（`src/ui/`）」): an inline banner above the editor for a
 // state that needs a decision or explains why something did not happen, the
 // system's alert for a decision that blocks, and the system's context menu.
 import { createMotion, Text, View, type JSX } from "nsh";

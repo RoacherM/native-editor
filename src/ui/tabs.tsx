@@ -1,4 +1,4 @@
-// Tabs (DESIGN.md「组件规范」): a segmented control and the editor's document
+// Tabs (DESIGN.md「组件库（`src/ui/`）」): a segmented control and the editor's document
 // tabs, both nsh/base `Tabs` with one selection that slides to the chosen tab
 // (the indicator's own spring; at once with reduced motion).
 import { Scroll, Text, View, type JSX } from "nsh";

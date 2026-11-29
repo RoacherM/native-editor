@@ -1,4 +1,4 @@
-// The welcome page (a window with no folder and no file; DESIGN.md「欢迎页」):
+// The welcome page (a window with no folder and no file; DESIGN.md「窗口结构」):
 // Aed's icon and name with the way to start, and the folders opened recently.
 import os from "os";
 import path from "path";

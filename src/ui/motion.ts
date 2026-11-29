@@ -1,4 +1,4 @@
-// Aed's motion tokens (DESIGN.md「动效」): every transition picks one of these
+// Aed's motion tokens (DESIGN.md「动效清单（每个界面，写在代码之前；2026-11-28 实现）」): every transition picks one of these
 // durations and easings. Keep them short: desktop pointer feedback under 200ms.
 // `motion-reduce:` in the classes, or `reduceMotion()`, turns them off.
 

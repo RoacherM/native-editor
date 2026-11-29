@@ -1,4 +1,4 @@
-// The Settings window (⌘,; DESIGN.md「设置窗口」): one for the app, grouped as
+// The Settings window (⌘,; DESIGN.md「窗口结构」): one for the app, grouped as
 // System Settings groups its panes. Every change applies at once and is saved.
 import { computed, Scroll, Text, View, type JSX } from "nsh";
 import { currentWindow } from "nsh/desktop";
@@ -18,9 +18,9 @@ import { THEME_CHOICES, type EditorTheme } from "../themes";
 import { Button, ChoiceCard, Section, Select, SettingRow, Stepper, TEXT, TextField, WindowToolbar } from "../ui";
 
 export const FONT_FAMILY_PRESETS = [
-  "JetBrainsMono Nerd Font Mono",
-  "SF Mono",
   "Menlo",
+  "SF Mono",
+  "JetBrainsMono Nerd Font Mono",
   "Monaco",
   "Fira Code",
   "Cascadia Code",

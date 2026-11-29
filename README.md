@@ -69,16 +69,17 @@ Aed classifies every file by extension, content signature, and byte stream (`src
 
 ## Workspace, Terminal & Themes
 
-- **Swiss Structural Grid & Guarded Layout**:
-  - Asymmetrical poster welcome screen (`WelcomePanel`) when no workspace is open, transitioning into a 3-pane dock (`Sidebar` + `Editor / Preview` + `TerminalPane`) backed by `ResizablePanelGroup`.
+- **A macOS window**:
+  - Follows the system's light and dark appearance by default: the sidebar on the system's sidebar material, a unified 52pt toolbar around the traffic lights (title, branch, search, view switcher), document tabs, Liquid Glass for what floats (Quick Open, the find bar, zoom controls), the system's alerts and context menus.
+  - An Xcode-style welcome page (Open Folder…, Recent), a Settings window (`⌘,`) grouped as System Settings groups its panes, and several windows in one process (`⌘⇧N`).
   - A `760 × 520pt` minimum window size (the window's own `minSize`) so panes never collapse or overlap; closing a window or quitting with unsaved tabs asks first.
 - **Interactive Multi-Tab PTY Terminal**:
   - Real pseudo-terminal sessions spawned via Python `pty.fork()` (`src/TerminalPane.tsx`), supporting `cd` working directory sync, ANSI escape filtering, 50-entry command history (`↑`/`↓`), `Ctrl-C` (`\x03`), and `Ctrl-D` (`\x04`).
-  - Switch between installed shells (`zsh`, `fish`, `bash`, `nu`, `sh`) directly from the terminal header or Preferences (`⌘,`).
+  - Switch between installed shells (`zsh`, `fish`, `bash`, `nu`, `sh`) directly from the terminal header or Settings (`⌘,`).
   - Automatically inherits `font-family` and `font-size` from `~/.config/ghostty/config` when present.
-- **8 Built-in Themes**:
-  - **Industrial Paper** (warm archival light) & **Industrial Carbon** (matte dark) designed specifically for Aed.
-  - Plus **Kanagawa Dragon** (default dark), **Kanagawa Wave**, **Tokyo Night**, **Catppuccin Mocha**, **Gruvbox Dark**, and **Rosé Pine Dawn**.
+- **Themes**:
+  - **macOS** (the default: the system's palette and Xcode's syntax colors, light or dark with the system).
+  - **Industrial Paper** & **Industrial Carbon** (Aed's earlier look), **Kanagawa Dragon**, **Tokyo Night**, **Catppuccin Mocha**, **One Dark Pro**, **Rosé Pine** and **GitHub Light**. Every theme is a set of design tokens (`src/ui/theme.ts`), so the whole window follows a change at once.
 
 ---
 

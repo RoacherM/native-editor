@@ -1,4 +1,4 @@
-// Buttons (DESIGN.md「组件规范」): one `Button` and one `IconButton` over
+// Buttons (DESIGN.md「组件库（`src/ui/`）」): one `Button` and one `IconButton` over
 // nsh/base's `Button`. A variant and a size set the whole look; callers give
 // layout only.
 import { Text, View, type JSX } from "nsh";

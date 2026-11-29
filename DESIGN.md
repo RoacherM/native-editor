@@ -18,7 +18,11 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 
 ### 进程权限白名单（`nsh.json` `capabilities.process.execute`）
 
-只放 app 自己 `process.run` / `process.spawn` 的 4 个二进制：`git`（状态与 diff）、`python3`（PTY 桥；读大文件开头的字节，见「文件大小上限」）、`sips`（PDF 预览图）、`osascript`（选目录）。终端里的 Shell 由 `python3` 的 `execvp` 拉起，不经过 nsh 的白名单，所以不需要列 `zsh` / `bash` / `sh`。新增一个 `process.run` 调用时，同时改这个列表和 `App.test.tsx` 里的最小权限断言。
+只放 app 自己 `process.run` / `process.spawn` 的 4 个二进制（`git` 跑之前先关掉文件夹自己 `.git/config` 里写的命令，见下）：`git`（状态与 diff）、`python3`（PTY 桥；读大文件开头的字节，见「文件大小上限」）、`sips`（PDF 预览图）、`osascript`（选目录）。终端里的 Shell 由 `python3` 的 `execvp` 拉起，不经过 nsh 的白名单，所以不需要列 `zsh` / `bash` / `sh`。新增一个 `process.run` 调用时，同时改这个列表和 `App.test.tsx` 里的最小权限断言。
+
+### 文件夹自己的 git 命令（I-023）
+
+打开的文件夹可能来自任何地方，它的 `.git/config` 能让 `git status` 跑 `core.fsmonitor` 钩子或 `filter.<名>.clean`，让 `git diff` 跑 `diff.<名>.textconv` / 外部 diff。Aed 每次跑 git 前先读这个文件夹自己的配置（`git config --local --name-only --get-regexp`，只读不执行），把这些键用 `-c` 换成无害值（`core.fsmonitor=false`、`…=cat`、`process=` 空），diff 再加 `--no-ext-diff`（`src/workspace.ts` `runGit` / `gitOverridesFor`）。用户自己全局配置里的命令（Git LFS 的 filter）不动，所以 LFS 仓库照常。没有用 `--attr-source`：macOS 14 + Xcode 15 自带的 git 2.39 不支持，而且会让 LFS 文件全显示为已改。`App.test.tsx` › a folder's git config cannot make Aed run its commands 用一个配了这四种命令的仓库锁住。
 
 ### 网络与网页权限（`nsh.json` `capabilities.network` / `webview`，I-018）
 
@@ -33,9 +37,10 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 | 类别 | 标识符 / 路径 | 用途与新旧兼容约定 |
 |---|---|---|
 | Bundle ID | `dev.byronwayne.aed` | `nsh.json` 与 `scripts/set_default_handlers.m` 共用；改名会导致 LaunchServices 默认打开关联失效 |
-| `Storage` 键 | `aed.fontFamily` | 用户字体名；未设置时依次回退旧键 `native-editor.fontFamily`、Ghostty 配置或 `JetBrainsMono Nerd Font Mono` |
+| `Storage` 键 | `aed.fontFamily` | 用户字体名；未设置时依次回退旧键 `native-editor.fontFamily`、Ghostty 配置或 `Menlo`（每台 Mac 都有；之前的默认 `JetBrainsMono Nerd Font Mono` 没装时会退回比例字体，2026-11-28 改） |
 | `Storage` 键 | `aed.fontSize` | 字号（`9`–`28` 整数字符串）；未设置时回退旧键 `native-editor.fontSize`，非法值回退 Ghostty 字号或 `13` |
-| `Storage` 键 | `aed.theme` | 主题 ID（8 套内置主题，默认 `industrial-paper`）；未设置时回退旧键 `native-editor.theme`，未知 ID 回退默认主题 |
+| `Storage` 键 | `aed.theme` | 主题 ID（`macos` 跟随系统外观，加 8 套固定主题，默认 `macos`）；未设置时回退旧键 `native-editor.theme`，未知 ID 回退 `macos`。Ghostty 的 `theme` 不再决定 App 主题（它是终端配色）。|
+| `Storage` 键 | `aed.themeVersion` | `"2"`：macOS 外观（I-022）之后的版本。没有它时，启动一次性删掉之前保存的主题（`aed.theme`），切到 `macos`，再写入 `"2"`；之后用户选的主题照常保存。旧版本不读这个键 |
 | `Storage` 键 | `aed.shell` | 默认 Shell 绝对路径（如 `/bin/zsh`）；未设置时回退旧键 `native-editor.shell` |
 | `Storage` 键 | `aed.recentWorkspaces` | JSON 字符串数组（最多保留最近 5 个显式打开的非 `/` 工作区目录，单独打开外部文件不写入）；未设置时回退旧键 `native-editor.recentWorkspaces`，解析失败回退 `[]`。所有窗口共用一份（`src/preferences.ts`）：先读入已存列表，之后的记录（启动目录、切换目录）都排在读取之后（`rememberWorkspace`），不会用空列表覆盖它（I-017） |
 | Host 参数 | `host.params.workspaceRoot` | 第一个窗口的初始工作区目录（`launchFromHostParams`），供测试与嵌入宿主用；未设置时为 `""`（展示 `WelcomePanel` 开屏页并列出 `Recent` 供点击打开，绝不自动进入旧工作区或扫 `$HOME`、`/`）。打包的 Aed 没有宿主参数。`AED_ROOT` / `NATIVE_EDITOR_ROOT` 环境变量随 `launcher.c` 一起删除（只有它设置过），`nsh.json` `process.env` 白名单不再含 `AED_*` |
@@ -54,32 +59,20 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 
 ## 结构与数据流
 
-```text
-+-----------------------------------------------------------------------------------+
-| ● ● ●                       [ 🔍 native-editor (⌘P) ]                  [◧] [◨]   | <- WindowTitleBar (32pt, windowDrag)
-+--------------------+--------------------------------------------------------------+
-| fixtures           | [📄 README.md ×] [📐 arch.mmd ×] [📊 metrics.csv ×]          | <- TabBar (36pt)
-| [All] [Changed]    | src > components > 📄 README.md            [Preview] [Code]  | <- Breadcrumb & ModeBar (28pt)
-| ▾ src/             +--------------------------------------------------------------+
-|     App.tsx      M |                                                              |
-|     classify.ts    |                 PreviewPane (按 FileKind 分发)               |
-|     mermaid.tsx    |   Editor / TextView+Mermaid / DataTable / DiffView /         |
-|     workspace.ts   |   Image (Zoom+Grid) / Video / Audio / QuickLook / Hex        |
-|                    +--------------------------------------------------------------+
-|                    | [1: zsh ×] [+]                                       [zsh ▾] | <- TerminalPane (ResizablePanel)
-|                    | ➜ ~ echo NSH_PTY_OK_2026                                     |    xterm.js WebView, one xterm per Tab
-|                    | NSH_PTY_OK_2026                                              |
-|                    | ➜ ~ █                                                        |
-+--------------------+--------------------------------------------------------------+
-| ⎇ master*          |                             README.md · 2.1 KB · Ln 1, Col 1 · markdown | <- StatusBar (24pt, read-only)
-+--------------------+--------------------------------------------------------------+
-```
+窗口的分区、尺寸与各部分的样子见「界面设计语言（macOS）」的「窗口结构」。数据流：系统（Finder / `aed://`）→ `App.tsx`（`src/app/shell.ts`）→ 某个 `EditorWindow`（`src/editor/`）→ `src/workspace.ts`（磁盘、git）与 `src/classify.ts`（类型）→ `PreviewPane` / `TerminalPane` / `Sidebar` 画出来；控件都来自 `src/ui/`。
 
 ### 模块职责表
 
 | 文件 | 核心导出 | 职责边界 |
 |---|---|---|
-| `App.tsx` | `App` (mount root), `EditorWindow` | `App`：全 App 共用的菜单栏与快捷键（作用于当前窗口）、`quitRequest` / `openFiles` / `aed://` 分发（`openFromOutside`）、新窗口（`Window.open`）。`EditorWindow`：一个窗口的信号状态、可拖拽分栏（水平 `Sidebar` + 垂直 `PreviewPane`/`TerminalPane`）、关窗确认、窗口标题、Preferences 弹窗 |
+| `App.tsx` | `App` (mount root) | 只剩 App 根：第一个窗口、`Window.open` 开新窗口 / 设置窗口 / 组件陈列、`quitRequest` / `openFiles` / `aed://` 的接线 |
+| `src/app/shell.ts` | `setupApplicationMenu`, `bindAppShortcuts`, `openFromOutside`, `quitNow`, `EDITOR_WINDOW_OPTIONS` | 全 App 共用的菜单栏与快捷键（作用于当前窗口）、外部打开分发、退出 |
+| `src/editor/EditorWindow.tsx` | `EditorWindow` | 一个窗口：工作区、Tab、终端的信号与布局（侧栏材质、工具栏、标签、编辑区、终端、状态栏），未保存确认（系统 `ask()`）、关窗、窗口标题 |
+| `src/editor/EditorChrome.tsx` | `EditorToolbar`, `TabBar`, `StatusBar`, `DiskConflictBanner`, `ErrorNotice`, `FileNoticeBanner`, `EmptyEditorPanel`, `describeActiveFile`, `hasRichPreview` | 编辑窗口的外框各部分，全部由 `src/ui` 组成 |
+| `src/editor/files.ts` | `fetchOrReuseLoadedFile`, `checkTabAgainstDisk`, `createWorkspaceDiskCheck`, `followRenames`, `saveFileInMap`, … | 一个窗口的打开文件与磁盘一致性（状态机 #3 #4 #14），原 `App.tsx` 中段原样搬来 |
+| `src/editor/commands.ts`、`src/editor/fileIcon.ts` | `BUILT_IN_COMMANDS`, `COMMAND_HANDLERS`, `createAppActions`；`iconForFileName` | 命令面板的命令；文件用哪个图标 |
+| `src/screens/Welcome.tsx`、`Settings.tsx`、`Gallery.tsx` | `WelcomePanel`, `SettingsWindow`, `GalleryWindow` | 欢迎页、设置窗口、`ui` 组件陈列 |
+| `src/ui/` | 见「界面设计语言（macOS）」组件库 | Aed 的 token、动效、文字刻度与全部样式化控件；功能代码只从这里取控件 |
 | `src/windows.ts` | `registerWindow`, `activeWindow`, `noteWindowFocus`, `editorWindows`, `nextWindowId`, `planExternalOpen`, `askEachWindowThenQuit`, `AppActions`, `WindowLaunch` | 打开的窗口登记表；菜单与快捷键作用于哪个窗口；外部打开的一批文件 / 文件夹去哪个窗口（纯函数）；退出前逐个窗口问未保存。见「窗口与外部打开」 |
 | `src/preferences.ts` | `fontFamily`, `fontSize`, `themeId`, `activeTheme`, `defaultShell`, `availableShells`, `recentWorkspaces` 及其 setter、`rememberWorkspace`, `loadPreferences`, `parseRecentWorkspaces` | 所有窗口共用的偏好（`Storage` `aed.*` 键）：信号只归本模块，窗口读 accessor、经 setter 改，一个窗口换主题所有窗口跟着变；`loadPreferences` 整个 App 只读一次 |
 | `src/session.ts` | `WINDOW_TRANSITIONS`, `deriveWindowMode`, `deriveEditorSurface`, `planWorkspaceIntent`, `externalOpenKeepsTree`, `decideGuard`, `unsavedQuestion`, `nextActiveAfterClose`, `canToggleSidebar`, `serialize` | 窗口会话状态机的纯规则（无 I/O）：窗口模式、编辑区显示内容、工作区打开/关闭计划、外部文件是否保留文件树、未保存确认框（含按动作区分的问句）与关 Tab 后的激活项；`serialize` 让一个异步任务的运行不重叠（磁盘比对用它）。见「状态机清单」 |
@@ -91,12 +84,11 @@ Aed（Another Editor）是基于 `nsh 0.6.1`（纯 TSX `--template ts`）构建�
 | `src/markdownPage.ts` | `buildPreviewShellHtml`, `buildPreviewThemeCss`, `classifyPreviewLink`, `resolvePreviewImagePath`, `imageMimeForPath`, `parsePreviewMessage`, `handlePreviewMessage`, `isExternalOrHashUrl`, `resolveRelativeLink` | Markdown 预览的纯协议/路径/主题逻辑（无 I/O）：严格 CSP 壳页、主题化阅读排版与 TOC CSS、链接与图片路径安全分类、页面上行消息校验与路由 |
 | `src/MarkdownPreview.tsx` | `MarkdownPreview` | Markdown WebView 的 I/O 外壳：注入运行时与 `render`/`setTheme`/`setImages` 载荷、图片按 `classify` MIME 读为 `data:`（≤20 MB）、`openUrl`/已解析路径回传、进程内滚动记忆、测试调试通道 |
 | `vendor/markdown/` | `entry.mjs`, `page.mjs`, `build.mjs`, `package.json`, `bun.lock`, `THIRD_PARTY_NOTICES.txt` | 固定版本的第三方运行时源码（markdown-it 插件组 + KaTeX + hljs + github-markdown-css + DOMPurify），仅由 `scripts/build-markdown-vendor.sh` 构建为 `src/markdownVendor.generated.ts` |
-| `src/Sidebar.tsx` | `Sidebar`, `CommandPalette` | 左侧 `All` / `Changed` 文件树、Git 状态徽章（`M`/`A`/`U`/`D`/`R`）、`Cmd+P` 文件快搜与 `Cmd+Shift+P` 命令面板 |
+| `src/Sidebar.tsx` | `Sidebar`, `CommandPalette` | 侧栏（文件夹名、All / Changed、`FileTree` 与系统右键菜单）与命令菜单（Quick Open ⌘P、命令面板 ⇧⌘P） |
 | `src/TerminalPane.tsx` | `TerminalPane`, `discoverTerminalEnvironment`, `parseGhosttyConfig`, `createInputGate`, `shouldFollowCwd` | 终端的 I/O 外壳：每个 Tab 一个 PTY 桥进程、xterm WebView 的注入与页面消息路由、回放缓冲、焦点期间的 ⌘K/⌘F 绑定、Shell 切换规则、测试通道 `aed.terminal.page`、本机 Shell 与 Ghostty 配置探测 |
 | `src/terminalPage.ts` | `PTY_BRIDGE_PY`, `encodeInputFrame`, `encodeResizeFrame`, `parseBridgeLine`, `createLineSplitter`, `createUtf8Stream`, `parseTerminalPageMessage`, `isTerminalReport`, `buildTerminalShellHtml`, `pageCall`, `buildXtermTheme`, `buildTerminalOptions`, `createOutputHistory`, `createTextMirror` | 终端的纯协议（无 I/O）：PTY 桥 Python 源码与行帧编解码、页面上行消息校验、终端应答识别、严格 CSP 壳页、主题到 xterm `ITheme`（16 色 ANSI）映射、回放缓冲、测试用纯文本镜像 |
 | `vendor/xterm/` | `page.mjs`, `build.mjs`, `package.json`, `bun.lock`, `THIRD_PARTY_NOTICES.txt` | 固定版本的 `@xterm/xterm` 6.0.0 与 `addon-fit` 0.11.0 / `addon-web-links` 0.12.0 / `addon-unicode11` 0.9.0，加页面运行时 `window.__aedTerm`；仅由 `scripts/build-xterm-vendor.sh` 构建为 `src/xtermVendor.generated.ts` |
-| `src/themes.ts` | `EDITOR_THEMES`, `getThemeById`, `computeSyntaxDecorations`, `buildEditorThemeStyles` | 8 套配色主题（默认 Industrial Paper / Industrial Carbon，另有 Kanagawa Dragon、Tokyo Night、Catppuccin Mocha、One Dark、Rose Pine、GitHub Light）及带 LRU 缓存的预编译正则语法高亮装饰器 |
-| `src/icons.tsx` | `Icon`, `FileBadge`, `AppLogo` | 内联矢量图标与按文件扩展名着色的类型徽章 |
+| `src/themes.ts` | `EDITOR_THEMES`, `MACOS_THEMES`, `THEME_CHOICES`, `getThemeById`, `computeSyntaxDecorations`, `buildEditorThemeStyles` | 主题数据：系统主题 `macos`（浅 / 深）与 8 套固定主题（Industrial Paper / Carbon、Kanagawa Dragon、Tokyo Night、Catppuccin Mocha、One Dark、Rose Pine、GitHub Light），及带 LRU 缓存的预编译正则语法高亮装饰器（类名是 `text-syntax-*` token） |
 
 ---
 
@@ -212,23 +204,91 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 
 ---
 
-## 界面设计语言（Industrial）
+## 界面设计语言（macOS）
 
-参照瑞士 / 包豪斯海报：纸、墨、一个信号红、石灰。默认主题 `industrial-paper`（浅）与 `industrial-carbon`（深）；其它 6 套主题沿用同一套结构规则，只换颜色。
+方向：像 Xcode、Finder、TextEdit 那样的 macOS 文档 App——安静、紧凑、靠层级与留白分区，内容占主位。2026-11 用户选定（方案 A）：默认外观跟随系统浅色 / 深色；原来的 Industrial Paper / Carbon 等 8 套保留为可选主题，结构与控件相同，只换颜色。
 
-| 规则 | 做法 | 代码位置 |
+### Token（`src/ui/theme.ts`、`src/themes.ts`）
+
+- 所有界面颜色都是语义 token，类名直接用（`bg-chrome`、`text-muted-foreground`、`bg-selected`）。主题 → token 的换算只在 `themeTokens()`；原始色值只出现在 `src/themes.ts` 与 `src/ui/theme.ts`。
+- 角色：shadcn 的基础角色（`background` `foreground` `card` `popover` `primary` `secondary` `muted` `accent` `destructive` `border` `input` `ring` `sidebar-*`），加上 Aed 自己的：`chrome`（工具栏、标签栏、状态栏的面）、`hover` / `pressed` / `selected` / `selected-strong`（同一色相逐级加深的交互底色）、`selection` `active-line` `gutter`（编辑器）、`status-bar*`、`warning` `success` `info`、`scrim`、`glass` / `glass-border` / `shadow`（浮层）、`paper` / `media`（PDF 纸面、视频黑边：内容自带的颜色）、`syntax-*`（10 个语法角色，语法高亮装饰用 `text-syntax-keyword` 这类类名，换主题不必重算装饰）。
+- 形状：`radius` 6、`radius-sm` 4、`radius-lg` 10（pt）。小控件用 `radius-sm`，控件与浮层 `radius`，容器 `radius-lg`。
+- 切换：`selectTheme(id)` → `setTheme(nshThemeFor(id))` + `setColorScheme(schemeFor(id))`。系统主题 `macos` 同时给出 light / dark 两套 token，外观跟着系统走；固定主题只有一套，并钉住外观。`nsh.json` 的 `theme.cssVars` 是 `macos` 主题的两套 token（首帧与类名校验用），由 `nshThemeFor("macos")` 生成，测试比对两者一致。
+- 编辑器、Diff、xterm、Markdown/Mermaid 页面要的是具体颜色值（它们的 `styles` / 页面 CSS），所以仍读 `activeTheme()`（`src/preferences.ts`：所选主题在当前外观下的 `EditorTheme`）。
+
+### 文字
+
+系统字体；刻度在 `src/ui/text.ts`：`caption` 11、`footnote` 12、`body` 13（macOS 控件与正文）、`headline` 13 semibold、`title` 15 semibold、`display` 26 bold。等宽只用于代码、快捷键与对齐的数字。
+
+### 组件库（`src/ui/`）
+
+功能代码只从 `src/ui` 取控件，不直接用 `nsh/base` 的控件，也不自己写颜色、圆角、字号。例外：编辑器、DataTable、DiffView、WebView、Video 这类内容视图仍直接用 `nsh/base` / `nsh`，外观经它们的 `styles` / `classes` 从主题来。
+
+| 组件 | 包的 `nsh/base` 元素 | 说明 |
 |---|---|---|
-| 色面分区，不画线 | 标题栏（`32pt`）、标签栏（`36pt`）、面包屑栏（`28pt`）、侧栏（`240pt`）、编辑区、终端栏（`32pt`）、状态栏（`24pt`）与 Mermaid 容器全部对齐 `4px` 网格并靠底色深浅（`background` / `sidebar` / `card`）区分；不加 `border-b` / `border-t` / 标签间竖线。浮层（下拉、命令面板、设置弹窗、底部浮动控制条）用阴影，不用描边 | `App.tsx`、`src/Sidebar.tsx`、`src/TerminalPane.tsx`、`src/PreviewPane.tsx`、`src/mermaid.tsx` |
-| 只有一个强调色 | `ui.accent`（信号红）只标「当前」：编辑器与终端活动标签顶部 `2px` 条、未保存圆点、光标、拖拽分隔条、Recent 序号、音频图标与选中勾号。文件类型徽章一律跟随 `ui.mutedForeground`，不按扩展名上彩虹色；Mermaid 渲染器直接注入当前主题 `ui` 色板，消除默认黄/紫底色 | `TabItem`、`TermTabChip`、`src/icons.tsx` `FileBadge`、`src/mermaid.tsx` |
-| 状态栏是一块只读实色 | `ui.statusBar` / `ui.statusBarForeground`（Industrial Paper 上为墨色底、纸色字）；未设置时回退 `sidebar` / `mutedForeground`。左侧仅在当前工作区确属 Git 仓库时显示分支名，右侧仅显示当前文件只读元数据（路径、大小、行列或媒体尺寸），不放刷新或主题/字体切换按钮以免在终端输入区与窗口底边误触 | `StatusBar` |
-| 欢迎页是一张海报 | 3 个平面：右侧红色拱形、左下墨色块（纯粹几何色块，不放「Open Folder」文字或按钮以免破坏海报感或误触系统选目录弹窗）、两者交界处的石色 1/4 圆。标题 `Aed` 采用 `Helvetica Neue` 粗体、紧字距单行展示；标签采用 Sentence case（`Recent`）。窗口最小尺寸锁定为 `760×520pt`（`EDITOR_WINDOW_OPTIONS.minSize`，AppKit 管），`posterGrid()` 对画布尺寸施加 `520×380pt` 结构下限并按列宽与顶栏净空约束字号，保证标题绝不拆词折行、文字不压到色块上 | `App.tsx` `PosterFields` / `WelcomePanel`、`EDITOR_WINDOW_OPTIONS` |
-| 颜色跟随主题重绘 | `Canvas` 只在 `draw` 内读到的 signal 变化时重绘，所以主题色必须在 `draw` 里读（`Icon` 的 `tint` 与 `AppLogo` 的 `ink` / `accent` 均支持传 accessor） | `src/icons.tsx` `Icon` / `AppLogo` |
-| 预览阅读排版与 TOC 强调 | Markdown 预览遵循同一套规则：阅读栏 `860px` 居中、4px 网格、无阴影/渐变；标题为 `foreground` 600 无彩色，标题下与表格用 `--border` 发丝线；行内代码 `card` 底、代码块 `sidebar` 底 + `editorFont`；引用/GFM Alerts 用 `2px` 左侧条（note→`syntax.property`、tip→`syntax.string`、important→`syntax.type`、warning→`syntax.number`、caution→`ui.accent`）；链接下划线用 `border`，悬停才升 `accent`；TOC（视口 ≥1120px 且 ≥2 个 H1–H3 才显示）唯一强调用法是当前小节 `foreground` + `2px accent` 左条 | `src/markdownPage.ts` `buildPreviewThemeCss` |
-| 只有图标的按钮有名字 | 每个只画图标的按钮都设 `accessibilityLabel`（读屏与测试的 `label:` 选择器用它）：Tab 关闭「Close <文件名>」、标题栏「Toggle sidebar」/「Toggle terminal」、侧栏「Show all files」/「Show changed files」、偏好设置「Close preferences」、图片 / PDF / Mermaid 缩放「Zoom out」/「Zoom in」、终端「New terminal tab」。新加图标按钮时同时补上并加进 `App.test.tsx` › every icon-only button has an accessible name。悬停提示（`tooltip`）尚未加，待视觉方向确定后统一做 | `App.tsx`、`src/Sidebar.tsx`、`src/PreviewPane.tsx`、`src/mermaid.tsx`、`src/TerminalPane.tsx` |
+| `Button`（primary / secondary / ghost / destructive；sm 24 / md 28 / lg 32） | `Button` | 悬停洗色、按下缩到 0.97、`focus-visible` 外圈 |
+| `IconButton` | `Button` | 方形，`label` 同时是读屏名与提示；`selected` 表示面板开着 |
+| `Hint`（提示气泡） | `Tooltip` | 名称 + 快捷键 |
+| `Segmented` | `Tabs` / `Tab` | 一个选中块滑到所选项（Tabs 自带弹簧） |
+| `DocumentTabs` | `Tabs` / `Tab` | 编辑器与终端的标签；选中标签是一块凸起的面；关闭按钮在选中与悬停时显示，`⌘W` 与右键菜单可关任意标签 |
+| `Select` | `Select` | macOS 弹出按钮：列表与触发器同宽、盖在触发器上 |
+| `FileTree` | `Tree` | 展开箭头旋转、图标、名称、git 字母（M 橙、A/U 绿、D 红、R 蓝） |
+| `CommandMenu` | `Dialog` + `Command` | Quick Open 与命令面板，玻璃面板，靠近窗口顶部 |
+| `Banner` | — | 编辑区上方一行：图标表语气，按钮在后，主按钮最后 |
+| `ask()` | `AlertDialog` | 系统自己的 NSAlert（未保存确认：Save / Don't Save / Cancel） |
+| `showContextMenu()` | `Menu.popup`（`nsh/desktop`） | 系统右键菜单（文件树、标签） |
+| `WindowToolbar`、`Section` / `SettingRow`、`ListRow`、`GlassPanel`、`EmptyState`、`TextField`、`Stepper`、`ChoiceCard`、`SearchField`、`ShortcutRow`、`ZoomBar`、`Kbd`、`Icon` | `Button` / `Input` 等 | 见各文件注释 |
 
-**为什么 `nsh.json` 的 `theme.cssVars` 也是 Industrial**（`nsh 0.6.1` 已有 `setTheme()`，主题改 token 见 `docs/issues/INDEX.md`）：`nsh 0.3.0` 的 TS 应用不能在运行时改 design tokens（`set_tokens` 只在 Rust 侧暴露，`~/.nsh/source/crates/nsh-js/src/env.rs`），`bg-primary`、`text-muted-foreground` 等类名永远取 `nsh.json` 里的静态值。以前这里是中性灰 + 白色 `primary`，所以主题切到暖色时出现「黑白两套颜色」。现在静态 tokens 与默认主题同色；需要跟随其它主题的界面元素，用 `style` 读 `theme.ui.*`，不用 token 类名。
+图标：一套 lucide（ISC，`vendor/lucide/LICENSE`），`scripts/build-icons.mjs` 生成 `src/ui/icons.generated.ts`，`Icon` 在 Canvas 上按 token 颜色描线，主题一换就重画。不用字符或 emoji 当图标。
 
----
+所有组件的所有变体、尺寸、状态在 `src/screens/Gallery.tsx`（命令面板 › Developer: Show UI Gallery），新组件先在这里看浅色与深色。
+
+### 窗口结构
+
+```text
+┌─ sidebar（系统侧栏材质）─┬─ toolbar 52pt（chrome）：[◧] 标题/分支 … [🔍 Search Files ⌘P] … [Preview|Code] [▣] ┐
+│ ● ● ●（红绿灯）           ├─ tabs 30pt（chrome）：[▢ App.tsx ×] [▢ README.md •]                                    │
+│ folder      [All|Changed] ├─ banner（按需）                                                                         │
+│ ▸ src                     │  编辑器 / 预览（background）                    ┌查找（玻璃）┐                        │
+│   App.tsx            M    │                                                 └───────────┘                        │
+│                           ├─ terminal（chrome 标签条 + background）                                                │
+│                           ├─ status bar 22pt：⎇ branch*                        path · size · Ln, Col · lang       │
+└───────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- 隐藏系统标题栏，`titleBar.height = 52`，红绿灯在其中居中。侧栏显示时红绿灯在侧栏顶部，工具栏从侧栏右边开始；侧栏隐藏（或开屏、单文件窗口）时工具栏留出 `titleBar().left`。
+- 侧栏：macOS 主题下面是透明的，下面垫 `macos={{ backdrop: { material: "sidebar", blending: "behindWindow" } }}`（真机探针：View 级材质出效果，单设窗口级 `backdrop` 颜色发闷，2026-11-28）；其它主题是不透明的 `sidebar` 色。分隔线是 `border` 发丝线，拖动时变 `primary`。
+- 浮层（命令面板、查找条、缩放条、Diff 状态条）是玻璃：`glassEffect: "regular"`（macOS 26+），其它系统退回 `backdropFilter` 模糊 + 半透明 `glass`。
+- 欢迎页（无文件夹、无文件）：左侧 App 图标、名称、版本、`Open Folder…`（主按钮）与 `Settings…`；右侧 `Recent` 列表。
+- 空文件夹：`EmptyState`（「No File Open」）加 4 行命令与快捷键。
+- 设置窗口（⌘,）：一个 App 一个（`Window.open` id `settings`），系统设置式分组：Appearance（主题卡片，`macOS` 在首位，跟随系统）、Editor（字体弹出按钮、其它字体、字号步进 + Reset、示例行）、Terminal（默认 Shell）。改动立即生效并保存。
+
+### 动效清单（每个界面，写在代码之前；2026-11-28 实现）
+
+令牌：`src/ui/motion.ts`——`instant` 100ms（悬停洗色）、`fast` 150ms（按下、控件状态）、`base` 200ms（选中块滑动、图标切换、浮层离开）、`slow` 300ms（浮层与页面出现）；进入 ease-out，两处之间 ease-in-out，离开 ease-in；按下 0.97（图标按钮 0.95）。所有 transition 带 `motion-reduce:`，`createMotion` 在减弱动态效果时直接落到终点。
+
+| 界面 | 变化 | 动效 | 减弱动态效果 |
+|---|---|---|---|
+| 所有按钮 | 悬停 / 按下 | `hover`/`pressed` 洗色 `instant`；按下缩放 0.97 / 0.95 | 只有颜色变化 |
+| 工具栏 | 侧栏、终端开关 | 图标按钮 `selected` 洗色 `instant` | 同左 |
+| 工具栏 | Preview / Code / Diff 切换 | 分段控件的选中块弹簧滑过去（Tabs 指示器） | 直接跳到 |
+| 标签栏 | 换当前标签 | 凸起的选中面滑到新标签（Tabs 指示器）；关闭按钮淡入 `instant` | 直接跳到；关闭按钮直接出现 |
+| 标签栏 | 打开 / 关闭标签 | 无（标签条本身不动画，避免频繁开关时抖） | — |
+| 侧栏 | 展开 / 收起文件夹 | 箭头旋转 90° `base` ease-in-out；下方行由 Tree 的 `reveal` 弹簧移动 | 直接到位 |
+| 侧栏 | 选中行 | `selected` 底色 `instant`；树有焦点时加深为 `selected-strong` | 同左 |
+| 侧栏 | 显示 / 隐藏 | `ResizablePanel` 原生显隐 | 同左 |
+| 编辑区 | 横幅出现 | 从上方 4pt 落下并淡入 `base` | 直接出现 |
+| 编辑区 | 查找条开 / 关 | 玻璃浮条出现（无位移） | 同左 |
+| 命令面板 | 打开 | 面板从上方 8pt、0.98 落下淡入 `base`；背景不加遮罩 | 直接出现 |
+| 命令面板 | 高亮行移动 | `primary` 底色 `instant` | 同左 |
+| 弹出按钮 / 菜单 | 打开 / 关闭 | 从触发器方向 4pt、0.97 长出 `base`，离开 `fast` ease-in | 直接出现 / 消失 |
+| 图片预览 | 背景明暗切换 | 背景色过渡 `base`；图标太阳 ⇄ 月亮 | 直接切换 |
+| 欢迎页 | 进入 | 图标与名称上浮 8pt 淡入 `slow`，Recent 列晚 80ms 淡入 | 直接出现 |
+| 设置窗口 | 选主题 | 卡片选中外圈 `fast`；整个界面颜色随 token 一帧切换 | 同左 |
+| 系统弹窗 / 右键菜单 | 打开 | 系统自己的动画 | 系统处理 |
+| 终端 | 输出 | 无（终端内容每秒刷新多次，不加动效） | — |
+
+核对记录见「验证与基准」的截图检查一行。
 
 ## 关键决定与踩坑记录（Verified Facts & Traps）
 
@@ -318,4 +378,5 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 | 单测与桌面无头 E2E | `nsh test --trace` | 103 项约 110s（多数时间花在真实 Shell 与磁盘轮询的 E2E 上；102 项通过，UTF-8 那条受本机 zsh 历史影响，见踩坑 16），覆盖 10 类文件预览、Mermaid 渲染、主题切换、Ghostty 解析、PTY 桥帧协议与真实 Shell |
 | xterm 运行时可重复构建 | `sh scripts/build-xterm-vendor.sh` 跑两次 | 两次 `src/xtermVendor.generated.ts`、`dist/build.json`、`THIRD_PARTY_NOTICES.txt` 字节相同（buildId `ed1b8747c37e669e`，bun 1.4.3） |
 | 桌面真机窗口测试 | `nsh test App.tsx --target macos` | AppKit 真机窗口逐步交互验证 |
+| 界面截图检查 | `.scratch/shots.test.tsx`、`shots2.test.tsx`（`--target macos`，只启动不输入） | 2026-11-28：浅色 / 深色的欢迎页、工作区、代码、Markdown、图片、表格、设置窗口、组件陈列。修掉：主按钮浅色下黑字、主题卡选中框被裁、默认字体未安装退回比例字体。没截：要点按才出现的浮层（命令面板、查找条、右键菜单、终端），留给真机手测 |
 | 打包体积与速度 | `nsh package --target macos` | 首次约 1.5 分钟（构建 release runner），之后不到 1 秒 |

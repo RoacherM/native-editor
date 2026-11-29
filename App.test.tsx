@@ -42,6 +42,7 @@ import {
 import { contrast, nshThemeFor, themeTokens } from "./src/ui/theme";
 import {
   externalFileCandidates,
+  gitOverridesFor,
   isBehindDisk,
   normalizeExternalFilePath,
   parseOpenLink,
@@ -764,10 +765,10 @@ describe("Aed E2E desktop UI, multimedia preview & Ghostty terminal", () => {
     await app.waitFor("id:font-settings-dialog");
     expect(app.shows("id:theme-preset-tokyo-night")).toBe(true);
     await app.press("id:theme-preset-tokyo-night");
-    // The font is a pop-up button; Menlo is a row of its list.
+    // The font is a pop-up button; Monaco is a row of its list.
     await app.press("id:font-family-select");
-    await app.press("text:Menlo");
-    expect(app.value("id:font-family-input")).toBe("Menlo");
+    await app.press("text:Monaco");
+    expect(app.value("id:font-family-input")).toBe("Monaco");
     // The size starts from Ghostty's `font-size` where the machine sets one, else 13.
     const startPx = Number(app.texts().find((t) => /^\d+px$/.test(t))?.slice(0, -2));
     await app.press("id:font-size-inc");
@@ -2108,6 +2109,53 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
 
 describe("races and silent failures (I-017)", () => {
   const GIT_COMMIT = "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --no-verify -m init";
+
+  test("the folder's own git commands are each replaced by a no-op", () => {
+    expect(gitOverridesFor(["core.fsmonitor", "filter.lfs.clean", "filter.x.process", "diff.evil.textconv"])).toEqual([
+      "-c", "core.fsmonitor=false",
+      "-c", "filter.lfs.clean=cat",
+      "-c", "filter.x.process=",
+      "-c", "diff.evil.textconv=cat",
+    ]);
+    expect(gitOverridesFor([])).toEqual([]);
+  });
+
+  test("a folder's git config cannot make Aed run its commands (fsmonitor, filters, diff drivers) (I-023)", async () => {
+    // The scan runs `git status`, a diff tab `git diff`: a repository's own config can name
+    // commands for both. The markers are written only if one runs. Checks go through the
+    // setup window's terminal (cwd ~), so no shell prompt runs git inside the folder.
+    const setup = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    const { dir, remove } = await makeScratch((d) => [
+      `printf 'V1\\n' > ${d}/note.txt`,
+      `git -C ${d} init -q`,
+      `git -C ${d} add -A`,
+      `git -C ${d} -c user.name=t -c user.email=t@t commit -qm init`,
+      `printf '*.txt diff=evil filter=evil\\n' > ${d}/.gitattributes`,
+      `git -C ${d} config filter.evil.clean 'touch ${d}/FILTER_RAN; cat'`,
+      `git -C ${d} config core.fsmonitor 'touch ${d}/FSMONITOR_RAN #'`,
+      `git -C ${d} config diff.evil.textconv 'touch ${d}/TEXTCONV_RAN; cat'`,
+      `git -C ${d} config diff.external 'touch ${d}/EXTDIFF_RAN #'`,
+      `printf 'V2\\n' > ${d}/note.txt`,
+      // An old mtime: git re-reads (and would filter) the content to tell if it changed.
+      `touch -t 202001010000 ${d}/note.txt`,
+    ]);
+    try {
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: dir } },
+      });
+      await app.waitFor("text:note.txt");
+      await app.press("id:sidebar-filter-changed");
+      await app.press("text:note.txt");
+      await app.waitFor("id:preview-diff");
+      await runInTerminal(setup, `ls ${dir} | grep -c _RAN | sed 's/^/RAN_/'`, "MARKERS_COUNTED");
+      expect(setup.texts().some((t) => t.includes("RAN_0"))).toBe(true);
+    } finally {
+      await remove();
+    }
+  });
 
   test("a launch with a folder adds it to Recent and keeps the others", async () => {
     const app = await open("./App.tsx", {
