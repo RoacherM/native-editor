@@ -15,7 +15,9 @@ if [ "$#" -eq 0 ]; then
   exec open -a Aed
 fi
 
+# Aed takes at most 32 references per link (MAX_LINK_REFS); more go as further links.
 link=""
+count=0
 for arg in "$@"; do
   case "$arg" in
     file://* | /*) ref="$arg" ;;
@@ -26,6 +28,12 @@ for arg in "$@"; do
   else
     encoded=$(/usr/bin/python3 -I -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ref")
     link="${link:+$link&}ref=$encoded"
+    count=$((count + 1))
+    if [ "$count" -eq 32 ]; then
+      open "aed://open?$link"
+      link=""
+      count=0
+    fi
   fi
 done
 

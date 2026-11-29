@@ -2059,6 +2059,32 @@ describe("I-018 per-user temp files, external open & capabilities", () => {
     expect(parseOpenLink("aed://run?ref=%2Fa")).toBe(null);
     expect(parseOpenLink("https://open?ref=%2Fa")).toBe(null);
     expect(parseOpenLink("not a url")).toBe(null);
+    // Only `aed://open` itself; a link with more references than anyone selects is not a real one.
+    expect(parseOpenLink("aed://open/x?ref=%2Fa")).toBe(null);
+    expect(parseOpenLink("aed://open/?ref=%2Fa")).toEqual(["/a"]);
+    const refs = (n: number) => Array.from({ length: n }, (_, i) => `ref=%2Ff${i}`).join("&");
+    expect(parseOpenLink(`aed://open?${refs(32)}`)?.length).toBe(32);
+    expect(parseOpenLink(`aed://open?${refs(33)}`)).toBe(null);
+  });
+
+  test("a file URL without an absolute path names nothing", () => {
+    expect(externalFileCandidates("file://a.ts")).toEqual([]);
+    expect(externalFileCandidates("file://localhost")).toEqual([]);
+    expect(externalFileCandidates("file:///a.ts").map((c) => c.path)).toEqual(["/a.ts"]);
+  });
+
+  test("a device, FIFO or folder handed to Aed as a file is not read; it says why", async () => {
+    for (const ref of ["/dev/null", FIXTURE_ROOT]) {
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { openFile: ref } },
+      });
+      await app.waitFor("id:open-error-banner");
+      expect(app.texts().some((t) => t.includes("not a regular file"))).toBe(true);
+      expect(app.shows("id:workspace-tree")).toBe(false);
+    }
   });
 
   test("an external batch opens its files in one window and each folder in its own; a window showing nothing takes the first", () => {

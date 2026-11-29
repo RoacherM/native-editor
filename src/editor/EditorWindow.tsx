@@ -238,8 +238,12 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   };
 
   /**
-   * `click`: Finder / Herdr / `AED_OPEN_FILE` — always a tree-less window (I-007).
-   * `drop`: dragged onto this window — opens here as a tab; the folder and tree stay.
+   * `click`: Finder, Open With, `aed://open`, `host.params.openFile` — always a
+   * tree-less window (I-007). Its references were resolved as files (folders go
+   * to `openFolder`; an `aed://open` link may not open one), so a folder here is
+   * not opened as one: it fails as a file does ("not a regular file").
+   * `drop`: dragged onto this window — opens here as a tab; the folder and tree
+   * stay; a dropped folder becomes this window's folder.
    */
   const openExternalFile = async (rawRef: string, origin: ExternalOrigin = "click") => {
     const target = await resolveExternalFileReference(rawRef);
@@ -249,7 +253,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
       return;
     }
     const reveal = target.line > 0 ? target : null;
-    if (await isDirectoryPath(target.path)) {
+    if (externalOpenKeepsTree(origin) && (await isDirectoryPath(target.path))) {
       switchToWorkspace(target.path);
     } else if (externalOpenKeepsTree(origin)) {
       pendingReveal.set(reveal);

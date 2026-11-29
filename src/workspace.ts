@@ -229,13 +229,17 @@ export interface FileLocation {
 const HASH_LINE = /#L(\d+)(?:C(\d+)|-L?\d+)?$/i;
 const COLON_LINE = /^(.+?):(\d+)(?::(\d+))?$/;
 
-/** `file://[localhost]/p%20q#L3` → `/p q` and its fragment `#L3`. */
-function decodeFileUrl(url: string): { filePath: string; fragment: string } {
+/**
+ * `file://[localhost]/p%20q#L3` → `/p q` and its fragment `#L3`; null when the
+ * URL names no absolute path (`file://a.ts` has the host `a.ts`, not a file).
+ */
+function decodeFileUrl(url: string): { filePath: string; fragment: string } | null {
   let rest = url.slice("file://".length);
   if (rest.startsWith("localhost/")) rest = rest.slice("localhost".length);
   const hash = rest.indexOf("#");
   const fragment = hash >= 0 ? rest.slice(hash) : "";
   if (hash >= 0) rest = rest.slice(0, hash);
+  if (!rest.startsWith("/")) return null;
   try {
     return { filePath: decodeURIComponent(rest), fragment };
   } catch {
@@ -273,7 +277,9 @@ export function externalFileCandidates(raw: string): FileLocation[] {
     const literals = [...new Set([raw, clean])].map((p) => ({ path: p, line: 0, column: 0 }));
     return [...literals, ...(stripped ? [stripped] : [])];
   }
-  const { filePath, fragment } = decodeFileUrl(clean);
+  const decoded = decodeFileUrl(clean);
+  if (!decoded) return [];
+  const { filePath, fragment } = decoded;
   const anchored = splitHashLine(fragment);
   const literal = { path: filePath, line: anchored?.line ?? 0, column: anchored?.column ?? 0 };
   const stripped = splitLineSuffix(filePath);
@@ -313,11 +319,15 @@ export function launchFromHostParams(): WindowLaunch {
   return { root: hostParam("workspaceRoot"), files: openFile ? [openFile] : [] };
 }
 
+/** The most references one `aed://open` link may name (`scripts/aed` sends one per argument). */
+export const MAX_LINK_REFS = 32;
+
 /**
  * The file references an `aed://open?ref=<ref>&ref=…` link names, in order
  * (`scripts/aed` builds them for `path:line:col`). Each must be an absolute
  * path or a `file://` URL. Null for any other link: another host, path or
- * scheme, or a link with no usable reference.
+ * scheme, more than `MAX_LINK_REFS` references (anything may send a link; one
+ * that opens hundreds of tabs is not a real one), or no usable reference.
  */
 export function parseOpenLink(url: string): string[] | null {
   let parsed: URL;
@@ -327,9 +337,10 @@ export function parseOpenLink(url: string): string[] | null {
     return null;
   }
   if (parsed.protocol !== "aed:" || parsed.hostname !== "open") return null;
-  const refs = parsed.searchParams
-    .getAll("ref")
-    .filter((ref) => ref.startsWith("/") || ref.startsWith("file://"));
+  if (parsed.pathname !== "" && parsed.pathname !== "/") return null;
+  const all = parsed.searchParams.getAll("ref");
+  if (all.length > MAX_LINK_REFS) return null;
+  const refs = all.filter((ref) => ref.startsWith("/") || ref.startsWith("file://"));
   return refs.length > 0 ? refs : null;
 }
 
@@ -767,7 +778,10 @@ async function readFileBytesAndSize(
   filePath: string,
 ): Promise<{ bytes: Uint8Array; size: number; partial: boolean }> {
   const preKind = classifyFile(filePath).kind;
-  const { size } = await fs.stat(filePath);
+  const stat = await fs.stat(filePath);
+  // A device (`/dev/zero` never ends) or a FIFO (blocks until written) is no document.
+  if (!stat.isFile()) throw new Error("not a regular file");
+  const { size } = stat;
   if (preKind === "video" || preKind === "audio" || preKind === "quicklook") {
     return { bytes: new Uint8Array(0), size, partial: false };
   }
