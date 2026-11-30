@@ -15,6 +15,9 @@ export const TOOLBAR_HEIGHT = 52;
  * The window's toolbar (its title bar is hidden): drags the window, leaves the
  * traffic lights `leading` points, lays its children in a row.
  */
+/** The toolbar's inset after its last control (its start inset is `leading`). */
+export const TOOLBAR_END_INSET = 12;
+
 export function WindowToolbar(props: {
   leading: Accessor<number>;
   plane: "chrome" | "sidebar";
@@ -23,8 +26,8 @@ export function WindowToolbar(props: {
   return (
     <View
       desktop={{ windowDrag: true }}
-      class={`h-[52px] shrink-0 pe-3 flex-row items-center gap-2 select-none ${props.plane === "chrome" ? "bg-chrome border-b border-border" : "bg-sidebar"}`}
-      style={{ paddingLeft: props.leading() }}
+      class={`h-[52px] shrink-0 flex-row items-center gap-2 select-none ${props.plane === "chrome" ? "bg-chrome border-b border-border" : "bg-sidebar"}`}
+      style={{ paddingLeft: props.leading(), paddingRight: TOOLBAR_END_INSET }}
     >
       {props.children}
     </View>

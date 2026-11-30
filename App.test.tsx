@@ -30,7 +30,7 @@ import {
   type WindowMode,
 } from "./src/session";
 import { createInputGate, parseGhosttyConfig, shouldFollowCwd } from "./src/TerminalPane";
-import { paletteLeading } from "./src/Sidebar";
+import { paletteInsets } from "./src/Sidebar";
 import { sortRows } from "./src/PreviewPane";
 import manifest from "./nsh.json";
 import {
@@ -1688,6 +1688,9 @@ describe("window chrome stays put", () => {
     });
     await app.waitFor("text:main.ts");
     expect(app.shows("id:toolbar-branch")).toBe(false); // the branch is the status bar's
+    for (const id of ["toolbar-title", "titlebar-quick-open", "titlebar-toggle-sidebar", "titlebar-toggle-terminal"]) {
+      expect(app.shows(`id:${id}`)).toBe(true);
+    }
     await app.press("text:guide.md");
     await app.waitFor("id:tab-bar >> id:mode-preview");
     // A file with one view: the tab row has no switch, the toolbar keeps its search field.
@@ -1697,9 +1700,11 @@ describe("window chrome stays put", () => {
     expect(app.shows("id:titlebar-quick-open")).toBe(true);
   });
 
-  test("⌘P opens over the toolbar's search field: centred on the content column, beside the sidebar", () => {
-    expect(paletteLeading(true, 260)).toBe(260);
-    expect(paletteLeading(false, 260)).toBe(0); // no sidebar: the field centres in the window
+  test("the ⌘P panel spans what the toolbar's search field centres in", () => {
+    // Sidebar shown: the column starts after it, the toolbar adds its 8pt.
+    expect(paletteInsets(260, 8, 12)).toEqual({ start: 268, end: 12 });
+    // Sidebar hidden: the toolbar's start inset clears the traffic lights.
+    expect(paletteInsets(0, 86, 12)).toEqual({ start: 86, end: 12 });
   });
 
   test("the welcome page has no status bar", async () => {
@@ -3050,7 +3055,11 @@ describe("terminal: xterm WebView, frame protocol & PTY bridge (I-019)", () => {
     const title = app.texts().find((t) => t.startsWith("1: "))!;
     await app.press(`id:term-close-${title}`);
     await app.waitUntil(() => !app.shows("id:terminal-pane"), { timeout: 2000 });
-    await runInTerminal(app, "true", "SECOND_SHELL"); // reopens the panel (titlebar toggle)
+    await app.press("id:titlebar-toggle-terminal");
+    await app.waitFor("id:terminal-pane");
+    // A new shell draws its prompt before anything is typed (typing would start one too).
+    await app.waitUntil(() => app.texts().some((t) => /%\s*$/.test(t)), { timeout: 8000 });
+    await runInTerminal(app, "true", "SECOND_SHELL");
     expect(app.texts().some((t) => t.startsWith("2: "))).toBe(true);
     expect(app.texts().some((t) => t.startsWith("1: "))).toBe(false);
   });

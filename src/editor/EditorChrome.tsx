@@ -56,12 +56,15 @@ function modesFor(file: LoadedFile | undefined): SegmentItem<PreviewMode>[] {
  * middle, the terminal toggle at the end. The two outer lanes share the width
  * left over equally, so the search field stays put whatever the title is or
  * which tab is shown. `leading` leaves room for the traffic lights when no
- * sidebar is beside it. The branch is the status bar's.
+ * sidebar is beside it. The branch is the status bar's. The panel toggles
+ * show (and announce) whether their panel is open.
  */
 export function EditorToolbar(props: {
   leading: Accessor<number>;
   root: Accessor<string>;
   activeFile: Accessor<LoadedFile | undefined>;
+  sidebarOpen: Accessor<boolean>;
+  terminalOpen: Accessor<boolean>;
   onToggleSidebar: () => void;
   onToggleTerminal: () => void;
   onQuickOpen: () => void;
@@ -81,6 +84,7 @@ export function EditorToolbar(props: {
             icon="sidebar"
             label="Toggle Sidebar"
             shortcut="⌘B"
+            selected={props.sidebarOpen()}
             onPress={props.onToggleSidebar}
           />
         </If>
@@ -95,6 +99,7 @@ export function EditorToolbar(props: {
           icon="terminal"
           label="Toggle Terminal"
           shortcut="⌘J"
+          selected={props.terminalOpen()}
           onPress={props.onToggleTerminal}
         />
       </View>

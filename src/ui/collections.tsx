@@ -119,7 +119,8 @@ export type CommandRowIcon = (entry: CommandEntry) => IconName | null;
 /**
  * Quick Open and the command palette: a search field and its results on a
  * glass panel that opens over the toolbar's search field (same top, same
- * centre line: `leading` is where the column the field centres in starts),
+ * centre line: `insets` are the window-relative start and end of the span
+ * the field centres in),
  * so it reads as that field opening, not as a sheet dropped on the tabs.
  * It drops 8pt and fades in. The row in focus takes the quiet `selected`
  * wash, as list rows do, not the primary colour.
@@ -127,7 +128,7 @@ export type CommandRowIcon = (entry: CommandEntry) => IconName | null;
 export function CommandMenu(props: {
   testID?: string;
   open: boolean;
-  leading: number;
+  insets: { start: number; end: number };
   items: CommandItem[];
   query: string;
   placeholder: string;
@@ -146,7 +147,7 @@ export function CommandMenu(props: {
       closeOnBackdropPress
       backdropClass="bg-transparent"
       class="items-center justify-start pt-2.5"
-      style={{ paddingLeft: props.leading }}
+      style={{ paddingLeft: props.insets.start, paddingRight: props.insets.end }}
     >
       <CommandPanel>
         <Command

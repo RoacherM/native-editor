@@ -42,10 +42,10 @@ import {
   type GuardedAction,
   type UnsavedGuard as PendingUnsavedGuard,
 } from "../session";
-import { CommandPalette, paletteLeading, Sidebar } from "../Sidebar";
+import { CommandPalette, paletteInsets, Sidebar } from "../Sidebar";
 import { TerminalPane } from "../TerminalPane";
 import { WelcomePanel } from "../screens/Welcome";
-import { ask } from "../ui";
+import { ask, TOOLBAR_END_INSET } from "../ui";
 import { editorWindows, noteWindowFocus, registerWindow, type AppShell, type WindowLaunch } from "../windows";
 import {
   emptySnapshot,
@@ -541,6 +541,8 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
               leading={toolbarLeading}
               root={workspaceRoot}
               activeFile={activeFile}
+              sidebarOpen={sidebarShown}
+              terminalOpen={terminalOpen}
               onToggleSidebar={actions.toggleSidebar}
               onToggleTerminal={actions.toggleTerminal}
               onQuickOpen={actions.openQuickOpen}
@@ -650,7 +652,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
         </ResizablePanelGroup>
 
         <CommandPalette
-          leading={() => paletteLeading(sidebarShown(), sidebarWidth())}
+          insets={() => paletteInsets(sidebarShown() ? sidebarWidth() : 0, toolbarLeading(), TOOLBAR_END_INSET)}
           open={commandOpen}
           mode={commandMode}
           root={workspaceRoot}

@@ -24,6 +24,7 @@ export {
   ShortcutRow,
   Stepper,
   TextField,
+  TOOLBAR_END_INSET,
   TOOLBAR_HEIGHT,
   WindowToolbar,
   ZoomBar,
