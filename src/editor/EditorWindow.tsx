@@ -42,7 +42,7 @@ import {
   type GuardedAction,
   type UnsavedGuard as PendingUnsavedGuard,
 } from "../session";
-import { CommandPalette, Sidebar } from "../Sidebar";
+import { CommandPalette, paletteLeading, Sidebar } from "../Sidebar";
 import { TerminalPane } from "../TerminalPane";
 import { WelcomePanel } from "../screens/Welcome";
 import { ask } from "../ui";
@@ -650,6 +650,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
         </ResizablePanelGroup>
 
         <CommandPalette
+          leading={() => paletteLeading(sidebarShown(), sidebarWidth())}
           open={commandOpen}
           mode={commandMode}
           root={workspaceRoot}

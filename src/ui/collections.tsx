@@ -118,11 +118,16 @@ export type CommandRowIcon = (entry: CommandEntry) => IconName | null;
 
 /**
  * Quick Open and the command palette: a search field and its results on a
- * glass panel near the top of the window. It drops 8pt and fades in.
+ * glass panel that opens over the toolbar's search field (same top, same
+ * centre line: `leading` is where the column the field centres in starts),
+ * so it reads as that field opening, not as a sheet dropped on the tabs.
+ * It drops 8pt and fades in. The row in focus takes the quiet `selected`
+ * wash, as list rows do, not the primary colour.
  */
 export function CommandMenu(props: {
   testID?: string;
   open: boolean;
+  leading: number;
   items: CommandItem[];
   query: string;
   placeholder: string;
@@ -140,7 +145,8 @@ export function CommandMenu(props: {
       closeOnEscape
       closeOnBackdropPress
       backdropClass="bg-transparent"
-      class="items-center justify-start pt-16"
+      class="items-center justify-start pt-2.5"
+      style={{ paddingLeft: props.leading }}
     >
       <CommandPanel>
         <Command
@@ -159,33 +165,18 @@ export function CommandMenu(props: {
           listClass="p-1.5 max-h-[360px]"
           groupClass="px-2 pt-2 pb-1"
           separatorClass="my-1 h-px bg-border"
-          itemClass="group h-8 px-2 rounded-(--radius) focus:bg-primary transition-colors duration-100 motion-reduce:transition-none"
+          itemClass="group h-8 px-2 rounded-(--radius) hover:bg-hover focus:bg-selected transition-colors duration-100 motion-reduce:transition-none"
           renderGroup={(group) => (
             <Text class={`${TEXT.caption} font-semibold text-muted-foreground`}>{group.heading}</Text>
           )}
           renderItem={(entry) => (
             <View class="h-8 flex-row items-center gap-2">
               <If when={props.iconOf(entry)}>
-                {(name) => (
-                  <View class="group-focus:hidden">
-                    <Icon name={name()} size={16} tone={iconTone} />
-                  </View>
-                )}
+                {(name) => <Icon name={name()} size={16} tone={iconTone} />}
               </If>
-              <If when={props.iconOf(entry)}>
-                {(name) => (
-                  <View class="hidden group-focus:flex">
-                    <Icon name={name()} size={16} tone="on-primary" />
-                  </View>
-                )}
-              </If>
-              <Text class={`${TEXT.body} text-foreground group-focus:text-primary-foreground flex-1 min-w-0 truncate`}>
-                {entry.label}
-              </Text>
+              <Text class={`${TEXT.body} text-foreground flex-1 min-w-0 truncate`}>{entry.label}</Text>
               <If when={entry.shortcutLabel}>
-                {(keys) => (
-                  <Text class={`${TEXT.caption} text-muted-foreground group-focus:text-primary-foreground`}>{keys()}</Text>
-                )}
+                {(keys) => <Text class={`${TEXT.caption} text-muted-foreground`}>{keys()}</Text>}
               </If>
             </View>
           )}

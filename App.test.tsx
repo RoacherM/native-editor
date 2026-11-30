@@ -30,6 +30,7 @@ import {
   type WindowMode,
 } from "./src/session";
 import { createInputGate, parseGhosttyConfig, shouldFollowCwd } from "./src/TerminalPane";
+import { paletteLeading } from "./src/Sidebar";
 import { sortRows } from "./src/PreviewPane";
 import manifest from "./nsh.json";
 import {
@@ -1696,6 +1697,11 @@ describe("window chrome stays put", () => {
     expect(app.shows("id:titlebar-quick-open")).toBe(true);
   });
 
+  test("⌘P opens over the toolbar's search field: centred on the content column, beside the sidebar", () => {
+    expect(paletteLeading(true, 260)).toBe(260);
+    expect(paletteLeading(false, 260)).toBe(0); // no sidebar: the field centres in the window
+  });
+
   test("the welcome page has no status bar", async () => {
     const app = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
     await app.waitFor("id:welcome-panel");
@@ -2929,6 +2935,12 @@ describe("terminal: xterm WebView, frame protocol & PTY bridge (I-019)", () => {
     expect(html).toContain(XTERM_CSS);
     expect(html).toContain('id="aed-term-root"');
     expect(html).toContain("background:#161514");
+    // xterm's own CSS paints its viewport #000 and gives it a native scrollbar: both would frame
+    // the terminal in black and leave scrollbar stubs at its edge (real-Mac screenshots, 2026-11-29).
+    // Aed's rules come after xterm's, so they win; the page background is the theme's.
+    const ours = html.slice(html.lastIndexOf("<style>"));
+    expect(ours).toContain(".xterm .xterm-viewport{background-color:transparent}");
+    expect(ours).toContain(".xterm .xterm-viewport::-webkit-scrollbar{display:none}");
     expect(buildTerminalShellHtml("red;}</style><script>")).toContain("background:#000000");
     expect(pageCall("write", 2, ["QQ=="])).toBe('window.__aedTerm&&window.__aedTerm.write(2,["QQ=="]);');
     expect(pageCall("focus")).toBe("window.__aedTerm&&window.__aedTerm.focus();");

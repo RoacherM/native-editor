@@ -479,6 +479,10 @@ const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
  * The static page for `WebView.html`: CSP, xterm's CSS, one root. No
  * `<script>`; the runtime is injected on load (DESIGN.md trap #10).
  * `background` (the theme's at mount) avoids a white flash before it runs.
+ * xterm's CSS paints `.xterm-viewport` #000 with a native scrollbar; here it is
+ * transparent with no native scrollbar, so the terminal is one surface with
+ * the page (the theme's background, set by `configure`) and xterm's own
+ * slider is its only scrollbar.
  */
 export function buildTerminalShellHtml(background: string): string {
   const bg = HEX_COLOR.test(background) ? background : "#000000";
@@ -488,7 +492,7 @@ export function buildTerminalShellHtml(background: string): string {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${TERMINAL_CSP}">
 <style>${XTERM_CSS}</style>
-<style>html,body{margin:0;height:100%;overflow:hidden;background:${bg}}#aed-term-root{position:absolute;inset:0}.aed-term{position:absolute;inset:0}.aed-term .xterm{height:100%;padding:6px 0 0 12px;box-sizing:border-box}</style>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:${bg}}#aed-term-root{position:absolute;inset:0}.aed-term{position:absolute;inset:0}.aed-term .xterm{height:100%;padding:6px 0 0 12px;box-sizing:border-box}.xterm .xterm-viewport{background-color:transparent}.xterm .xterm-viewport::-webkit-scrollbar{display:none}</style>
 </head>
 <body>
 <div id="aed-term-root"></div>

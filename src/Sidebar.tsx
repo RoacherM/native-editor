@@ -117,6 +117,13 @@ export interface CommandPaletteProps {
   commandItems: Accessor<CommandItem[]>;
   onSelectFile: (filePath: string) => void;
   onRunCommand: (commandId: string) => void;
+  /** Where the content column starts (the sidebar's width while it shows): the panel centres over it, under the toolbar's search field. */
+  leading: Accessor<number>;
+}
+
+/** The left edge of the column the toolbar's search field centres in. */
+export function paletteLeading(sidebarShown: boolean, sidebarWidth: number): number {
+  return sidebarShown ? sidebarWidth : 0;
 }
 
 function placeholderFor(isFiles: boolean, root: string): string {
@@ -136,6 +143,7 @@ export function CommandPalette(props: CommandPaletteProps): JSX.Element {
     <CommandMenu
       testID="command-palette"
       open={props.open()}
+      leading={props.leading()}
       items={isFiles() ? props.fileItems() : props.commandItems()}
       query={query()}
       placeholder={placeholderFor(isFiles(), props.root())}

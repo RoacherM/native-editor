@@ -181,6 +181,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
   - 宿主调用 `window.__aedTerm.*`（`pageCall` 生成 JS）：`configure(options)`（主题、字体、字号，改了热更新）、`select(tab)`（显示该 Tab 并 fit）、`write(tab, base64[])`、`clear(tab)`、`reset(tab)`、`close(tab)`、`focus()`。
   - 页面上行（`parseTerminalPageMessage` 严格校验，未知 `type` 与原型链名一律丢弃）：`ready`；`input`（`term.onData` / `onBinary`，`binary: true` 表示一字符一字节；大段粘贴在页面切成 ≤32768 字符一条，不切开代理对，宿主上限 192 KB 字符）；`resize`（fit addon 算出的行列，变了才发）；`title`（OSC 0/2，去控制字符、≤200 字符，显示为 Tab 名 `<id>: <title>`）；`link`（仅 `http(s)://`，经 `openUrl` 打开）；`focus`（textarea 获得焦点且 `document.hasFocus()` 时为真，失焦或窗口 `blur` 为假）。
   - 主题：`buildXtermTheme(theme)` 取 `theme.ui` 的背景、前景、强调色（光标）、选区色，加每套内置主题的 16 色 ANSI 调色板（`ANSI_PALETTES`，按上游配色，过淡的颜色调到在本主题背景上对比度 ≥3，前景 ≥4.5）；没有自带调色板的主题从语法色推出。字体：偏好设置 → Ghostty `font-family` → `ui-monospace, Menlo, monospace`；字号：偏好设置 → Ghostty `font-size` → 12。
+- **一块面**：壳页在 xterm 的 CSS 之后把 `.xterm-viewport` 设为透明并隐藏它的原生滚动条（xterm 自带 CSS 写死 `#000` 和 `overflow-y: scroll`），终端底色就是页面底色，即主题的 `background`，与编辑区同一块面；滚动条只剩 xterm 自己的细滑块。之前四周的 6/12px 内边距露出黑框、右缘露出白色滚动条头，浅色主题下尤其明显（真机截图，2026-11-29 修）。
 - **多 Tab 与回放**：一个 WebView，每个终端 Tab 一个 xterm 实例（`select` 只切显示），所以切 Tab 保留滚动记录（xterm `scrollback: 5000`）。宿主每个 Tab 另存一份输出（`createOutputHistory`，约 1 MB 字节的 base64，超出丢最旧的 chunk、最新的总保留）；页面 `ready` 之前的输出只进这份缓冲，`ready` 后按 `configure` → 每个 Tab `write` 缓冲 → `select` 当前 Tab 的顺序补发。页面重载（`onLoad` 再次触发）同样重新补发。重启会话（换目录、换 Shell）清空这份缓冲并 `reset` 该 xterm。
 - **键盘**：WebView 有焦点时，Ctrl-C、Tab、方向键、Esc 等全部由 xterm 编码后经 `input` 发给 Shell。`⌘` 组合键 xterm 不处理（`attachCustomKeyEventHandler` 返回 `false`），交还给 App 的菜单与 `keymap`。终端有键盘焦点时（页面 `focus` 消息为真），`TerminalPane` 绑定 `mod+k`（清屏）与 `mod+f`（不做事）；`keymap` 同一按键只跑最新的那个绑定，所以此时 ⌘K 不打开 Quick Open、⌘F 不打开编辑器查找栏；失焦即解绑，快捷键还给 App。页面里 ⌘K 也会自己 `term.clear()`，两边都清是幂等的。复制粘贴走菜单的 `copy` / `paste` 角色到 WebView，由 xterm 的选区与剪贴板事件处理。
 - **工作目录与启动**：见「状态机清单」#9。新终端 Tab 在当前工作区启动（无工作区时 `~`）。
@@ -264,6 +265,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 - 工具栏分三条道：开头是侧栏开关与标题（文件夹名或单文件名，一行，分支只在状态栏），中间是搜索框，结尾是终端开关。两条外道 `flex-1 basis-0` 平分剩下的宽度，所以搜索框的位置不随标题长短、不随切到哪个 Tab 变（之前两边是弹性空白，切 Tab 时搜索框左右跳，2026-11-29 改）。Preview / Code / Diff 切换放在标签栏末尾，跟着当前 Tab，像 VS Code 的编辑器操作。侧栏与终端开关不画常亮的选中底色（面板本身就看得见）。开屏页没有可报告的内容，不显示状态栏。
 - 隐藏系统标题栏，`titleBar.height = 52`，红绿灯在其中居中。侧栏显示时红绿灯在侧栏顶部，工具栏从侧栏右边开始；侧栏隐藏（或开屏、单文件窗口）时工具栏留出 `titleBar().left`。
 - 侧栏：macOS 主题下面是透明的，下面垫 `macos={{ backdrop: { material: "sidebar", blending: "behindWindow" } }}`（真机探针：View 级材质出效果，单设窗口级 `backdrop` 颜色发闷，2026-11-28）；其它主题是不透明的 `sidebar` 色。分隔线是 `border` 发丝线，拖动时变 `primary`。
+- ⌘P / ⇧⌘P 面板从工具栏搜索框的位置展开：顶边与搜索框齐（`pt-2.5`），左边让出侧栏宽度（`paletteLeading`），所以和搜索框同一条中线，不再切过标签栏；焦点行用 `selected` 浅色洗底，不用 `primary` 实色（2026-11-29）。
 - 浮层（命令面板、查找条、缩放条、Diff 状态条）是玻璃：`glassEffect: "regular"`（macOS 26+），其它系统退回 `backdropFilter` 模糊 + 半透明 `glass`。
 - 欢迎页（无文件夹、无文件）：左侧 App 图标、名称、版本、`Open Folder…`（主按钮）与 `Settings…`；右侧 `Recent` 列表。
 - 空文件夹：`EmptyState`（「No File Open」）加 4 行命令与快捷键。
@@ -384,7 +386,7 @@ I-019 起终端是真正的 TTY：xterm.js 在 WebView 里画屏、收键盘，`
 | 单测与桌面无头 E2E | `nsh test --trace` | 全部通过，约 2 分钟（多数时间花在真实 Shell 与磁盘轮询的 E2E 上；测试 Shell 用临时 `HOME`，不读写用户的 Shell 历史，I-021），覆盖 10 类文件预览、Mermaid 渲染、主题切换、Ghostty 解析、PTY 桥帧协议与真实 Shell |
 | xterm 运行时可重复构建 | `sh scripts/build-xterm-vendor.sh` 跑两次 | 两次 `src/xtermVendor.generated.ts`、`dist/build.json`、`THIRD_PARTY_NOTICES.txt` 字节相同（buildId `ed1b8747c37e669e`，bun 1.4.3） |
 | 桌面真机窗口测试 | `nsh test App.tsx --target macos` | AppKit 真机窗口逐步交互验证 |
-| 界面截图检查 | `.scratch/shots.test.tsx`、`shots2.test.tsx`（`--target macos`，只启动不输入） | 2026-11-28：浅色 / 深色的欢迎页、工作区、代码、Markdown、图片、表格、设置窗口、组件陈列。修掉：主按钮浅色下黑字、主题卡选中框被裁、默认字体未安装退回比例字体。没截：要点按才出现的浮层（命令面板、查找条、右键菜单、终端），留给真机手测 |
+| 界面截图检查 | `.scratch/shots.test.tsx`、`shots2.test.tsx`（`--target macos`，只启动不输入） | 2026-11-28：浅色 / 深色的欢迎页、工作区、代码、Markdown、图片、表格、设置窗口、组件陈列。修掉：主按钮浅色下黑字、主题卡选中框被裁、默认字体未安装退回比例字体。没截：要点按才出现的浮层（命令面板、查找条、右键菜单、终端），留给真机手测 。2026-11-29 用户同意后真机点按截图（`.scratch/full.test.tsx`、`after.test.tsx`）：终端黑框、⌘P 面板错位与蓝色焦点行，已修 |
 | 打包体积与速度 | `nsh package --target macos` | 首次约 1.5 分钟（构建 release runner），之后不到 1 秒 |
 
 ### 真机核对（2026-11-28，打包安装后）
