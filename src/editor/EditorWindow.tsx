@@ -28,8 +28,9 @@ import {
   rememberWorkspace,
   setDefaultShell,
 } from "../preferences";
-import { describeFailure } from "../saving";
+import { describeFailure, runGuardedSave } from "../saving";
 import {
+  createModeTracker,
   decideGuard,
   latestScans,
   deriveEditorSurface,
@@ -72,15 +73,14 @@ import {
 } from "./EditorChrome";
 import {
   createActiveTabDiskCheck,
+  createTabOpener,
   createWorkspaceDiskCheck,
   DISK_CHECK_MS,
-  fetchOrReuseLoadedFile,
   fileStoreOf,
   followRenames,
   resolveDiskConflict,
   saveCopyAs,
   saveFileInMap,
-  tryReuseLoadedFileSync,
   updateFileModeInMap,
   updateFileTextInMap,
   watchWorkspaceDisk,
@@ -133,14 +133,17 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   const pendingUnsaved = signal<PendingUnsavedGuard | null>(null);
   const openError = signal<string | null>(null);
 
+  const modeTracker = createModeTracker();
   const openPaths: OpenPathState = { openTabs, activeFilePath, selectedPath, expandedIds, loadedFiles };
   const refresh = latestScans((root) => scanWorkspace(root, snapshot()), workspaceRoot, (scanned) => {
-    followRenames(openPaths, snapshot(), scanned);
+    followRenames(openPaths, snapshot(), scanned, modeTracker);
     snapshot.set(scanned);
     void warmWorkspaceFiles(scanned);
   });
 
   const resetWorkspaceState = (nextRoot: string) => {
+    tabOpener.resetSession();
+    modeTracker.reset();
     workspaceRoot.set(nextRoot);
     openTabs.set([]);
     activeFilePath.set(null);
@@ -229,6 +232,8 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
 
   const clearWorkspaceTree = () => {
     if (workspaceRoot().length === 0) return;
+    tabOpener.resetSession();
+    modeTracker.reset();
     workspaceRoot.set("");
     snapshot.set(emptySnapshot());
     expandedIds.set([]);
@@ -254,14 +259,15 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
       switchToWorkspace(target.path);
     } else if (externalOpenKeepsTree(origin)) {
       pendingReveal.set(reveal);
-      await openFileInTab(target.path);
+      await tabOpener.openFileInTab(target.path);
     } else {
       // Read first: a click on a file that cannot open leaves the folder and tree.
-      const file = await loadForTab(target.path, "");
-      if (!file) return;
+      const settle = tabOpener.beginOpen();
+      const file = await tabOpener.loadForTab(target.path, "", undefined, () => settle() !== "stale");
+      if (!file || settle() === "stale") return;
       clearWorkspaceTree();
       pendingReveal.set(reveal);
-      activateLoadedTab(target.path, file);
+      tabOpener.activateLoadedTab(target.path, file);
     }
     if (desktopAvailable) win.focus();
   };
@@ -270,54 +276,35 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
     for (const ref of refs) await openExternalFile(ref);
   };
 
-  /** The file for a tab, or null after showing why it cannot be opened. */
-  const loadForTab = async (
-    filePath: string,
-    root: string,
-    openInDiff?: boolean
-  ): Promise<LoadedFile | null> => {
-    try {
-      return await fetchOrReuseLoadedFile(
-        loadedFiles(),
-        filePath,
-        root,
-        snapshot().gitStatusMap,
-        openInDiff
-      );
-    } catch (err) {
-      openError.set(describeFailure("open", path.basename(filePath), err));
-      return null;
-    }
-  };
+  const tabOpener = createTabOpener({
+    loadedFiles,
+    openTabs,
+    activeFilePath,
+    selectedPath,
+    openError,
+    workspaceRoot,
+    gitStatusMap: () => snapshot().gitStatusMap,
+  });
 
-  const activateLoadedTab = (filePath: string, file: LoadedFile) => {
-    openError.set(null);
-    const current = loadedFiles();
-    if (current[filePath] !== file) {
-      loadedFiles.set({ ...current, [filePath]: file });
-    }
-    if (!openTabs().includes(filePath)) {
-      openTabs.update((tabs) => [...tabs, filePath]);
-    }
-    activeFilePath.set(filePath);
-    selectedPath.set(filePath);
-  };
-
-  const openFileInTab = async (filePath: string, openInDiff?: boolean) => {
-    const syncHit = tryReuseLoadedFileSync(
-      loadedFiles(),
-      filePath,
-      workspaceRoot(),
-      snapshot().gitStatusMap,
-      openInDiff
-    );
-    if (syncHit) {
-      activateLoadedTab(filePath, syncHit);
-      return;
-    }
-    const file = await loadForTab(filePath, workspaceRoot(), openInDiff);
-    if (file) activateLoadedTab(filePath, file);
-  };
+  /** A save that fails or leaves unsaved edits stops the action and shows that tab. */
+  const handleSaveAndProceed = (guard: PendingUnsavedGuard) =>
+    runGuardedSave({
+      dirtyPaths: guard.dirtyPaths,
+      save: handleSave,
+      isDirty: (p) => !!loadedFiles()[p]?.dirty,
+      remainingDirty: () =>
+        guard.action === "close-tab" ? guard.dirtyPaths.filter((p) => !!loadedFiles()[p]?.dirty) : getDirtyTabPaths(),
+      onProceed: () => {
+        pendingUnsaved.set(null);
+        guard.onProceed();
+      },
+      onBlock: (p) => {
+        pendingUnsaved.set(null);
+        guard.onCancel?.();
+        activeFilePath.set(p);
+        selectedPath.set(p);
+      },
+    });
 
   let appInitialized = false;
   effect(() => {
@@ -335,6 +322,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   });
 
   const performCloseTab = (filePath: string) => {
+    modeTracker.invalidate(filePath);
     const nextActive = nextActiveAfterClose(openTabs(), filePath, activeFilePath());
     openTabs.set(openTabs().filter((p) => p !== filePath));
     const nextLoaded = { ...loadedFiles() };
@@ -368,28 +356,20 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   };
 
   const handleSave = (filePath: string) =>
-    saveFileInMap(loadedFiles, filePath, workspaceRoot(), refresh);
+    saveFileInMap(loadedFiles, filePath, workspaceRoot(), refresh, modeTracker);
   const handleTextChange = (filePath: string, newText: string) =>
     updateFileTextInMap(loadedFiles, filePath, newText);
-  const handleModeChange = (filePath: string, mode: PreviewMode) =>
-    updateFileModeInMap(loadedFiles, filePath, mode, workspaceRoot());
-  const handleOpenRelativeLink = (resolvedPath: string) => {
-    openFileInTab(resolvedPath);
-  };
-
-  /** A save that fails stops the action and shows that tab with its save-error banner. */
-  const handleSaveAndProceed = async (guard: PendingUnsavedGuard) => {
-    for (const p of guard.dirtyPaths) {
-      if ((await handleSave(p)) === "failed") {
-        pendingUnsaved.set(null);
-        guard.onCancel?.();
-        activeFilePath.set(p);
-        selectedPath.set(p);
-        return;
+  const handleModeChange = async (filePath: string, mode: PreviewMode) => {
+    try {
+      await updateFileModeInMap(loadedFiles, filePath, mode, workspaceRoot(), { modeTracker });
+    } catch (err) {
+      if (activeFilePath() === filePath) {
+        openError.set(describeFailure("open", path.basename(filePath), err));
       }
     }
-    pendingUnsaved.set(null);
-    guard.onProceed();
+  };
+  const handleOpenRelativeLink = (resolvedPath: string) => {
+    tabOpener.openFileInTab(resolvedPath);
   };
 
   const handleDiscardAndProceed = (guard: PendingUnsavedGuard) => {
@@ -542,7 +522,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
                 selectedPath={selectedPath}
                 gitStatusMap={() => snapshot().gitStatusMap}
                 notice={() => snapshot().rootNotice}
-                onSelectFile={openFileInTab}
+                onSelectFile={tabOpener.openFileInTab}
               />
             </SidebarPlane>
           </ResizablePanel>
@@ -562,10 +542,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
               tabs={openTabs}
               activePath={activeFilePath}
               loadedFiles={loadedFiles}
-              onSelect={(p) => {
-                activeFilePath.set(p);
-                selectedPath.set(p);
-              }}
+              onSelect={tabOpener.selectTab}
               onClose={closeTab}
               onCloseOthers={closeOtherTabs}
               activeFile={activeFile}
@@ -585,7 +562,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
                 <ErrorNotice id="open-error" message={openError} onDismiss={() => openError.set(null)} />
                 <FileNoticeBanner
                   file={activeFile}
-                  onSaveAs={(p) => void saveCopyAs(openPaths, p, workspaceRoot(), handleSave)}
+                  onSaveAs={(p) => void saveCopyAs(openPaths, p, workspaceRoot(), { refresh, modeTracker })}
                   onClose={closeTab}
                   onDismissSaveError={() => {
                     const cur = activeFile();
@@ -674,7 +651,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
             if (p.startsWith("recent:")) {
               switchToWorkspace(p.slice(7));
             } else {
-              openFileInTab(p);
+              tabOpener.openFileInTab(p);
             }
           }}
           onRunCommand={(cmdId) => COMMAND_HANDLERS[cmdId]?.(actions)}

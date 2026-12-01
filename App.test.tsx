@@ -1,4 +1,5 @@
 import path from "path";
+import { signal } from "nsh";
 import { afterAll, describe, expect, open as openApp, test } from "nsh/test";
 import {
   classifyFile,
@@ -15,6 +16,8 @@ import {
   takeJob,
 } from "./src/mermaid";
 import {
+  createModeTracker,
+  createTabActivationTracker,
   decideGuard,
   latestScans,
   deriveEditorSurface,
@@ -62,7 +65,8 @@ import {
   type AppActions,
   type EditorWindowHandle,
 } from "./src/windows";
-import { saveInStore } from "./src/saving";
+import { runGuardedSave, saveInStore } from "./src/saving";
+import { createTabOpener, saveCopyAs, updateFileModeInMap } from "./src/editor/files";
 import {
   canReplaceInFile,
   describeFindStatus,
@@ -3403,5 +3407,450 @@ describe("in-file find & replace (⌘F / ⌥⌘F)", () => {
       },
       (dir) => [`printf 'caf\\xe9\\n' > ${dir}/latin1.txt`]
     );
+  });
+});
+
+describe("state crossings: guarded save, missing-file Save As, and superseded async transitions", () => {
+  test("typing while a guarded Save is in flight cancels the close and keeps the newest edits", async () => {
+    const files = new Map<string, LoadedFile>();
+    const store = {
+      get: (p: string) => files.get(p),
+      set: (p: string, f: LoadedFile) => void files.set(p, f),
+    };
+    const pendingWrites: Record<string, () => void> = {};
+    const write = (file: LoadedFile, text: string) =>
+      new Promise<LoadedFile>((resolve) => {
+        pendingWrites[file.path] = () => resolve({ ...file, text, savedText: text, dirty: false });
+      });
+    const edit = (p: string, text: string) => {
+      const cur = files.get(p) as LoadedFile;
+      files.set(p, { ...cur, text, dirty: text !== cur.savedText });
+    };
+
+    // Case A: concurrent edit on the saving tab itself keeps it dirty and blocks close/quit.
+    files.set("/w/a.txt", textCopy("/w/a.txt", "v1"));
+    edit("/w/a.txt", "v2");
+    let proceededA = false;
+    let blockedA: string | null = null;
+    const guardA = runGuardedSave({
+      dirtyPaths: ["/w/a.txt"],
+      save: (p) => saveInStore(store, p, write),
+      isDirty: (p) => !!files.get(p)?.dirty,
+      remainingDirty: () => [...files.entries()].filter(([, f]) => f.dirty).map(([p]) => p),
+      onProceed: () => {
+        proceededA = true;
+      },
+      onBlock: (p) => {
+        blockedA = p;
+      },
+    });
+    edit("/w/a.txt", "v3");
+    pendingWrites["/w/a.txt"]();
+    await guardA;
+    expect(proceededA).toBe(false);
+    expect(blockedA).toBe("/w/a.txt");
+    expect(files.get("/w/a.txt")).toMatchObject({ text: "v3", savedText: "v2", dirty: true });
+
+    // Case B: whole-window guard also stops when another tab becomes dirty while saving.
+    files.set("/w/a.txt", textCopy("/w/a.txt", "a1"));
+    files.set("/w/b.txt", textCopy("/w/b.txt", "b1"));
+    edit("/w/a.txt", "a2");
+    let proceededB = false;
+    let blockedB: string | null = null;
+    const guardB = runGuardedSave({
+      dirtyPaths: ["/w/a.txt"],
+      save: (p) => saveInStore(store, p, write),
+      isDirty: (p) => !!files.get(p)?.dirty,
+      remainingDirty: () => [...files.entries()].filter(([, f]) => f.dirty).map(([p]) => p),
+      onProceed: () => {
+        proceededB = true;
+      },
+      onBlock: (p) => {
+        blockedB = p;
+      },
+    });
+    edit("/w/b.txt", "b2");
+    pendingWrites["/w/a.txt"]();
+    await guardB;
+    expect(proceededB).toBe(false);
+    expect(blockedB).toBe("/w/b.txt");
+  });
+
+  test("Save As is only offered on missing files that can be saved", async () => {
+    await withScratch(
+      { "note.txt": "NOTE_V1" },
+      async ({ app, dir, run }) => {
+        await app.press("text:poster.png");
+        await app.waitFor("id:preview-image");
+        await app.press("text:latin1.txt");
+        await app.waitFor("id:read-only-banner");
+
+        await run(`rm ${dir}/note.txt ${dir}/poster.png ${dir}/latin1.txt`);
+
+        await app.press("id:tab-select-note.txt");
+        await app.waitUntil(
+          () => app.shows("id:file-missing-banner") && app.texts().some((t) => t.includes("note.txt was moved or deleted.")),
+          { timeout: 7000 }
+        );
+        expect(app.shows("id:file-missing-save-as-btn")).toBe(true);
+        expect(app.shows("id:file-missing-close-btn")).toBe(true);
+
+        await app.press("id:tab-select-poster.png");
+        await app.waitUntil(
+          () => app.shows("id:file-missing-banner") && app.texts().some((t) => t.includes("poster.png was moved or deleted.")),
+          { timeout: 7000 }
+        );
+        expect(app.shows("id:file-missing-save-as-btn")).toBe(false);
+        expect(app.shows("id:file-missing-close-btn")).toBe(true);
+
+        await app.press("id:tab-select-latin1.txt");
+        await app.waitUntil(
+          () => app.shows("id:file-missing-banner") && app.texts().some((t) => t.includes("latin1.txt was moved or deleted.")),
+          { timeout: 7000 }
+        );
+        expect(app.shows("id:file-missing-save-as-btn")).toBe(false);
+        expect(app.shows("id:file-missing-close-btn")).toBe(true);
+      },
+      (dir) => [
+        `cp ${FIXTURE_ROOT}/poster.png ${dir}/poster.png`,
+        `printf 'caf\\xe9\\n' > ${dir}/latin1.txt`,
+      ]
+    );
+  });
+
+  test("a failed Save As keeps the tab at its original path and preserves the missing-file banner", async () => {
+    const { dir, remove } = await makeScratch((d) => [`printf 'NOTE_V1\\n' > ${d}/note.txt`]);
+    const helper = await open("./App.tsx", { platform: "macos", width: 1280, height: 800 });
+    const runProcess = async (cmd: string) => {
+      if (cmd === "osascript") return { code: 0, stdout: `${dir}/copy.txt\n`, stderr: "" };
+      return { code: 128, stdout: "", stderr: "" };
+    };
+    try {
+      const app = await open("./App.tsx", {
+        platform: "macos",
+        width: 1280,
+        height: 800,
+        host: { params: { workspaceRoot: dir } },
+        modules: {
+          process: { run: runProcess, "default.run": runProcess },
+          "fs/promises": {
+            writeFile: async () => {
+              throw new Error("EACCES: permission denied");
+            },
+          },
+        },
+      });
+      await app.waitFor("text:note.txt");
+      await app.press("text:note.txt");
+      await app.waitFor("id:preview-editor");
+
+      await runInTerminal(helper, `rm ${dir}/note.txt`, "DELETED_NOTE");
+      await app.waitFor("id:file-missing-banner", { timeout: 7000 });
+      await app.press("id:file-missing-save-as-btn");
+      await app.waitFor("id:save-error-banner", { timeout: 3000 });
+
+      expect(app.texts().some((t) => t.includes(`${dir}/copy.txt`))).toBe(true);
+      expect(app.shows("id:tab-select-note.txt")).toBe(true);
+      expect(app.shows("id:tab-select-copy.txt")).toBe(false);
+      expect(app.shows("id:file-missing-banner")).toBe(true);
+    } finally {
+      await remove();
+    }
+  });
+
+  test("switching back to Source while Diff is loading keeps Source mode", async () => {
+    const guide: LoadedFile = {
+      ...textCopy("/w/guide.md", "# Guide\n"),
+      classification: classifyFile("guide.md"),
+      mode: "preview",
+    };
+    const loadedFiles = signal<Record<string, LoadedFile>>({ "/w/guide.md": guide });
+    let resolveDiff: (patch: string) => void = () => undefined;
+    const fetchDiff = () =>
+      new Promise<string>((resolve) => {
+        resolveDiff = resolve;
+      });
+
+    const pendingDiff = updateFileModeInMap(loadedFiles, "/w/guide.md", "diff", "/w", { fetchDiff });
+    await updateFileModeInMap(loadedFiles, "/w/guide.md", "source", "/w", { fetchDiff });
+    expect(loadedFiles()["/w/guide.md"]?.mode).toBe("source");
+
+    const patch = "diff --git a/guide.md b/guide.md\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-# Old\n+# New\n";
+    resolveDiff(patch);
+    await pendingDiff;
+
+    expect(loadedFiles()["/w/guide.md"]?.mode).toBe("source");
+    expect(loadedFiles()["/w/guide.md"]?.diffPatch).toBe(patch);
+  });
+
+  test("a Diff mode switch whose git diff fails shows open-error-banner", async () => {
+    const runProcess = async (cmd: string, args: string[] = []) => {
+      if (cmd !== "git") return { code: 1, stdout: "", stderr: "" };
+      if (args.includes("diff")) throw new Error("git config refused");
+      if (args.includes("rev-parse")) return { code: 0, stdout: "main\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+      modules: { process: { run: runProcess, "default.run": runProcess } },
+    });
+    await app.waitFor("text:guide.md");
+    await app.press("text:guide.md");
+    await app.waitFor("id:tab-bar >> id:mode-preview");
+
+    await runCommand(app, "View: Switch to Diff Mode");
+    await app.waitFor("id:open-error-banner", { timeout: 2000 });
+    expect(app.texts().some((t) => t.includes("guide.md") && t.includes("git config refused"))).toBe(true);
+    expect(app.shows("id:preview-diff")).toBe(false);
+  });
+
+  test("a slow file open superseded by another tab selection or workspace reset never steals active focus", async () => {
+    const loadedFiles = signal<Record<string, LoadedFile>>({});
+    const openTabs = signal<string[]>([]);
+    const activeFilePath = signal<string | null>(null);
+    const selectedPath = signal<string | null>(null);
+    const openError = signal<string | null>(null);
+    const workspaceRoot = signal("/w1");
+
+    const fastFile = textCopy("/w1/main.ts", "export const fast = 1;\n");
+    const slowGuide: LoadedFile = {
+      ...textCopy("/w1/guide.md", "# Slow Guide\n"),
+      classification: classifyFile("guide.md"),
+      mode: "preview",
+    };
+    const oldFile = textCopy("/w1/old.ts", "export const old = 1;\n");
+    const pendingFetches: Record<string, (f: LoadedFile) => void> = {};
+
+    const opener = createTabOpener({
+      loadedFiles,
+      openTabs,
+      activeFilePath,
+      selectedPath,
+      openError,
+      workspaceRoot,
+      gitStatusMap: () => ({}),
+      reuseSync: (_cur, filePath) => (filePath === "/w1/main.ts" ? fastFile : null),
+      fetchFile: (_cur, filePath) =>
+        new Promise<LoadedFile>((resolve) => {
+          pendingFetches[filePath] = resolve;
+        }),
+    });
+
+    const slow = opener.openFileInTab("/w1/guide.md");
+    await opener.openFileInTab("/w1/main.ts");
+    expect(activeFilePath()).toBe("/w1/main.ts");
+
+    pendingFetches["/w1/guide.md"](slowGuide);
+    await slow;
+
+    expect(openTabs()).toEqual(["/w1/main.ts", "/w1/guide.md"]);
+    expect(activeFilePath()).toBe("/w1/main.ts");
+    expect(selectedPath()).toBe("/w1/main.ts");
+
+    const staleOpen = opener.openFileInTab("/w1/old.ts");
+    workspaceRoot.set("/w2");
+    opener.resetSession();
+    openTabs.set([]);
+    loadedFiles.set({});
+    activeFilePath.set(null);
+    selectedPath.set(null);
+
+    pendingFetches["/w1/old.ts"](oldFile);
+    await staleOpen;
+
+    expect(openTabs()).toEqual([]);
+    expect(activeFilePath()).toBeNull();
+  });
+
+  test("tab and mode trackers distinguish active, background, stale, moved, and invalidated entries", () => {
+    const tabTracker = createTabActivationTracker();
+    const first = tabTracker.begin();
+    expect(first()).toBe("active");
+    const second = tabTracker.begin();
+    expect(first()).toBe("background");
+    expect(second()).toBe("active");
+    tabTracker.noteChange();
+    expect(second()).toBe("background");
+    tabTracker.nextSession();
+    expect(first()).toBe("stale");
+    expect(second()).toBe("stale");
+
+    const modeTracker = createModeTracker();
+    const aMode = modeTracker.begin("/w/a.md");
+    const bMode = modeTracker.begin("/w/b.md");
+    expect(aMode()).toBe(true);
+    expect(bMode()).toBe(true);
+    modeTracker.move("/w/a.md", "/w/renamed.md");
+    expect(aMode()).toBe(false);
+    expect(bMode()).toBe(true);
+    modeTracker.invalidate("/w/b.md");
+    expect(bMode()).toBe(false);
+    const b2Mode = modeTracker.begin("/w/b.md");
+    expect(b2Mode()).toBe(true);
+    modeTracker.reset();
+    expect(b2Mode()).toBe(false);
+  });
+
+  test("saveCopyAs skips unsavable files, deduplicates an existing target tab, and keeps concurrent edits dirty", async () => {
+    let pickCalls = 0;
+    let writeCalls = 0;
+    let refreshes = 0;
+
+    const opaque: LoadedFile = {
+      ...textCopy("/w/poster.png", ""),
+      classification: classifyFile("poster.png"),
+      mode: "preview",
+      diskMissing: true,
+    };
+    const readOnlyCopy: LoadedFile = {
+      ...textCopy("/w/latin1.txt", "caf"),
+      readOnly: "Not UTF-8",
+      diskMissing: true,
+    };
+    const missingSrc: LoadedFile = {
+      ...textCopy("/w/missing.txt", "v1"),
+      diskStamp: "100:2",
+      diskMissing: true,
+    };
+    const alreadyOpenTarget: LoadedFile = textCopy("/w/copy.txt", "old target");
+
+    const loadedFiles = signal<Record<string, LoadedFile>>({
+      "/w/poster.png": opaque,
+      "/w/latin1.txt": readOnlyCopy,
+      "/w/missing.txt": missingSrc,
+      "/w/copy.txt": alreadyOpenTarget,
+    });
+    const openTabs = signal<string[]>(["/w/poster.png", "/w/latin1.txt", "/w/missing.txt", "/w/copy.txt"]);
+    const activeFilePath = signal<string | null>("/w/missing.txt");
+    const selectedPath = signal<string | null>("/w/missing.txt");
+    const state = {
+      openTabs,
+      activeFilePath,
+      selectedPath,
+      expandedIds: signal<string[]>([]),
+      loadedFiles,
+    };
+
+    expect(
+      await saveCopyAs(state, "/w/poster.png", "/w", {
+        refresh: async () => void (refreshes += 1),
+        pickPath: async () => {
+          pickCalls += 1;
+          return "/w/out.png";
+        },
+        write: async (f, text) => {
+          writeCalls += 1;
+          return { ...f, text, savedText: text, dirty: false };
+        },
+      })
+    ).toBe("skipped");
+    expect(
+      await saveCopyAs(state, "/w/latin1.txt", "/w", {
+        refresh: async () => void (refreshes += 1),
+        pickPath: async () => {
+          pickCalls += 1;
+          return "/w/out.txt";
+        },
+        write: async (f, text) => {
+          writeCalls += 1;
+          return { ...f, text, savedText: text, dirty: false };
+        },
+      })
+    ).toBe("skipped");
+    expect(pickCalls).toBe(0);
+    expect(writeCalls).toBe(0);
+
+    let finishWrite: () => void = () => undefined;
+    const writing = saveCopyAs(state, "/w/missing.txt", "/w", {
+      refresh: async () => void (refreshes += 1),
+      pickPath: async () => "/w/copy.txt",
+      write: (file, text) =>
+        new Promise<LoadedFile>((resolve) => {
+          writeCalls += 1;
+          finishWrite = () =>
+            resolve({
+              ...file,
+              text,
+              savedText: text,
+              dirty: false,
+              diskStamp: "200:2",
+              diskMissing: false,
+            });
+        }),
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Before write finishes, tab identity stays at /w/missing.txt.
+    expect(activeFilePath()).toBe("/w/missing.txt");
+    // User types while the Save As write is in flight.
+    loadedFiles.set({
+      ...loadedFiles(),
+      "/w/missing.txt": { ...loadedFiles()["/w/missing.txt"], text: "v2", dirty: true },
+    });
+
+    finishWrite();
+    expect(await writing).toBe("saved");
+    expect(writeCalls).toBe(1);
+    expect(refreshes).toBe(1);
+    expect(openTabs()).toEqual(["/w/poster.png", "/w/latin1.txt", "/w/copy.txt"]);
+    expect(activeFilePath()).toBe("/w/copy.txt");
+    expect(selectedPath()).toBe("/w/copy.txt");
+    expect(loadedFiles()["/w/missing.txt"]).toBeUndefined();
+    expect(loadedFiles()["/w/copy.txt"]).toMatchObject({
+      path: "/w/copy.txt",
+      text: "v2",
+      savedText: "v1",
+      dirty: true,
+      diskMissing: false,
+    });
+  });
+
+  test("tabOpener drops a closed tab reload and ignores errors from superseded opens", async () => {
+    const loadedFiles = signal<Record<string, LoadedFile>>({
+      "/w/a.ts": textCopy("/w/a.ts", "a"),
+      "/w/b.ts": textCopy("/w/b.ts", "b"),
+    });
+    const openTabs = signal<string[]>(["/w/a.ts", "/w/b.ts"]);
+    const activeFilePath = signal<string | null>("/w/b.ts");
+    const selectedPath = signal<string | null>("/w/b.ts");
+    const openError = signal<string | null>(null);
+    const pending: Record<string, { resolve: (f: LoadedFile) => void; reject: (err: Error) => void }> = {};
+
+    const opener = createTabOpener({
+      loadedFiles,
+      openTabs,
+      activeFilePath,
+      selectedPath,
+      openError,
+      workspaceRoot: () => "/w",
+      gitStatusMap: () => ({}),
+      reuseSync: () => null,
+      fetchFile: (_cur, filePath) =>
+        new Promise<LoadedFile>((resolve, reject) => {
+          pending[filePath] = { resolve, reject };
+        }),
+    });
+
+    const reopeningA = opener.openFileInTab("/w/a.ts");
+    // User closes /w/a.ts before its async reload finishes.
+    openTabs.set(["/w/b.ts"]);
+    const nextLoaded = { ...loadedFiles() };
+    delete nextLoaded["/w/a.ts"];
+    loadedFiles.set(nextLoaded);
+    pending["/w/a.ts"].resolve(textCopy("/w/a.ts", "reloaded"));
+    await reopeningA;
+    expect(openTabs()).toEqual(["/w/b.ts"]);
+    expect(loadedFiles()["/w/a.ts"]).toBeUndefined();
+
+    // A slow open that fails after selectTab switched away does not overwrite openError.
+    const failing = opener.openFileInTab("/w/c.ts");
+    opener.selectTab("/w/b.ts");
+    pending["/w/c.ts"].reject(new Error("EACCES"));
+    await failing;
+    expect(openError()).toBeNull();
+    expect(activeFilePath()).toBe("/w/b.ts");
   });
 });

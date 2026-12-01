@@ -60,3 +60,29 @@ export async function saveInStore(
   if (latest) store.set(filePath, settleSavedCopy(latest, saved));
   return "saved";
 }
+
+/** Inputs to `runGuardedSave`: save dirty paths in order before deciding to proceed or focus a blocking tab. */
+export interface GuardedSaveSpec {
+  dirtyPaths: readonly string[];
+  save: (filePath: string) => Promise<SaveOutcome>;
+  isDirty: (filePath: string) => boolean;
+  remainingDirty?: () => readonly string[];
+  onProceed: () => void;
+  onBlock: (filePath: string) => void;
+}
+
+/** Run the Save branch of a guarded close/switch/quit prompt; stop when a save fails or edits remain. */
+export async function runGuardedSave(spec: GuardedSaveSpec): Promise<void> {
+  for (const p of spec.dirtyPaths) {
+    if ((await spec.save(p)) === "failed" || spec.isDirty(p)) {
+      spec.onBlock(p);
+      return;
+    }
+  }
+  const another = spec.remainingDirty?.()[0];
+  if (another !== undefined) {
+    spec.onBlock(another);
+    return;
+  }
+  spec.onProceed();
+}

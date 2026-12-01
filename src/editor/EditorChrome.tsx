@@ -20,7 +20,7 @@ import {
   type SegmentItem,
 } from "../ui";
 import { formatMediaMeta } from "../PreviewPane";
-import type { LoadedFile } from "../workspace";
+import { canSaveFile, type LoadedFile } from "../workspace";
 import { iconForFileName } from "./fileIcon";
 
 /** Whether the file has a rendered view besides its source (Markdown, Mermaid, tables, HTML, SVG). */
@@ -272,7 +272,9 @@ export function FileNoticeBanner(props: {
         {(file) => (
           <Banner testID="file-missing-banner" tone="warning" message={`${file().name} was moved or deleted.`}>
             <Button testID="file-missing-close-btn" size="sm" label="Close" onPress={() => props.onClose(file().path)} />
-            <Button testID="file-missing-save-as-btn" size="sm" variant="primary" label="Save As…" onPress={() => props.onSaveAs(file().path)} />
+            <If when={canSaveFile(file())}>
+              <Button testID="file-missing-save-as-btn" size="sm" variant="primary" label="Save As…" onPress={() => props.onSaveAs(file().path)} />
+            </If>
           </Banner>
         )}
       </If>

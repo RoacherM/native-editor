@@ -230,3 +230,74 @@ export function latestScans<T>(
     if (mine === generation && root === currentRoot()) land(scanned);
   };
 }
+
+/** Where a completed slow tab open should land after newer user actions or session resets. */
+export type TabOpenLanding = "active" | "background" | "stale";
+
+/** Tracks the latest active-tab selection and workspace session within one window. */
+export interface TabActivationTracker {
+  begin: () => () => TabOpenLanding;
+  noteChange: () => void;
+  nextSession: () => void;
+}
+
+/** Ensures only the latest un-superseded tab load activates; stale workspace loads drop cleanly. */
+export function createTabActivationTracker(): TabActivationTracker {
+  let session = 0;
+  let latestSeq = 0;
+  return {
+    begin: () => {
+      const mySession = session;
+      const mySeq = (latestSeq += 1);
+      return () => {
+        if (session !== mySession) return "stale";
+        return mySeq === latestSeq ? "active" : "background";
+      };
+    },
+    noteChange: () => {
+      latestSeq += 1;
+    },
+    nextSession: () => {
+      session += 1;
+      latestSeq += 1;
+    },
+  };
+}
+
+/** Tracks per-file mode transitions within a workspace session so slow async modes never revert newer choices. */
+export interface ModeTracker {
+  begin: (filePath: string) => () => boolean;
+  invalidate: (filePath: string) => void;
+  move: (fromPath: string, toPath: string) => void;
+  reset: () => void;
+}
+
+/** Latest-wins tracker for async per-file mode switches (such as fetching git diff). */
+export function createModeTracker(): ModeTracker {
+  let session = 0;
+  const seqByPath = new Map<string, number>();
+  const bump = (filePath: string) => {
+    const next = (seqByPath.get(filePath) ?? 0) + 1;
+    seqByPath.set(filePath, next);
+    return next;
+  };
+  return {
+    begin: (filePath) => {
+      const mySession = session;
+      const mySeq = bump(filePath);
+      return () => session === mySession && seqByPath.get(filePath) === mySeq;
+    },
+    invalidate: (filePath) => {
+      bump(filePath);
+    },
+    move: (fromPath, toPath) => {
+      if (fromPath === toPath) return;
+      bump(fromPath);
+      bump(toPath);
+    },
+    reset: () => {
+      session += 1;
+      seqByPath.clear();
+    },
+  };
+}

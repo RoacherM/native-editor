@@ -1,12 +1,19 @@
 // One window's open files and their copies on disk (DESIGN.md「状态机清单」#3,
 // #4, #14): loading and reusing a tab's copy, edits, modes, saving, the disk
 // checks of the active tab and of the folder, renames made outside Aed.
+import path from "path";
 import { cleanup, effect, lifecycle, type Accessor, type Signal } from "nsh";
 import type { PreviewMode } from "../classify";
-import { serialize } from "../session";
-import { saveInStore, type FileStore, type SaveOutcome } from "../saving";
+import {
+  createModeTracker,
+  createTabActivationTracker,
+  serialize,
+  type ModeTracker,
+} from "../session";
+import { describeFailure, saveInStore, settleSavedCopy, type FileStore, type SaveOutcome } from "../saving";
 import {
   allowsMode,
+  canSaveFile,
   detectRenames,
   getFileDiffPatch,
   getPreloadedFile,
@@ -29,6 +36,8 @@ import {
   type Rename,
   type WorkspaceSnapshot,
 } from "../workspace";
+
+export type DiffFetcher = (filePath: string, root: string) => Promise<string>;
 
 export function tryReuseLoadedFileSync(
   current: Record<string, LoadedFile>,
@@ -73,12 +82,13 @@ export async function fetchOrReuseLoadedFile(
 export async function resolveModeFile(
   file: LoadedFile,
   mode: PreviewMode,
-  root: string
+  root: string,
+  fetchDiff: DiffFetcher = getFileDiffPatch
 ): Promise<LoadedFile> {
   if (!allowsMode(file.classification, mode)) return file;
   const diffPatch =
     mode === "diff" && !file.diffPatch
-      ? await getFileDiffPatch(file.path, root)
+      ? await fetchDiff(file.path, root)
       : file.diffPatch;
   return { ...file, mode, diffPatch };
 }
@@ -96,19 +106,212 @@ export function updateFileTextInMap(
   });
 }
 
+const defaultModeTracker = createModeTracker();
+
+/** Cache a resolved diff patch on a copy when a newer mode switch superseded the transition. */
+function applySupersededDiffPatch(
+  loadedFiles: Signal<Record<string, LoadedFile>>,
+  filePath: string,
+  expectedSavedText: string,
+  diffPatch: string
+): void {
+  if (!diffPatch) return;
+  const latest = loadedFiles()[filePath];
+  if (!latest || latest.diffPatch || latest.savedText !== expectedSavedText) return;
+  loadedFiles.set({ ...loadedFiles(), [filePath]: { ...latest, diffPatch } });
+}
+
+async function fetchModeResolved(
+  file: LoadedFile,
+  mode: PreviewMode,
+  root: string,
+  fetchDiff: DiffFetcher | undefined,
+  isLatest: () => boolean
+): Promise<LoadedFile | null> {
+  try {
+    return await resolveModeFile(file, mode, root, fetchDiff);
+  } catch (error) {
+    if (!isLatest()) return null;
+    throw error;
+  }
+}
+
+function applyResolvedMode(
+  loadedFiles: Signal<Record<string, LoadedFile>>,
+  filePath: string,
+  expectedSavedText: string,
+  mode: PreviewMode,
+  diffPatch: string,
+  isLatest: () => boolean
+): void {
+  const latest = loadedFiles()[filePath];
+  if (!latest) return;
+  if (!isLatest()) {
+    applySupersededDiffPatch(loadedFiles, filePath, expectedSavedText, diffPatch);
+    return;
+  }
+  loadedFiles.set({ ...loadedFiles(), [filePath]: { ...latest, mode, diffPatch } });
+}
+
 export async function updateFileModeInMap(
   loadedFiles: Signal<Record<string, LoadedFile>>,
   filePath: string,
   mode: PreviewMode,
-  root: string
+  root: string,
+  opts: { modeTracker?: ModeTracker; fetchDiff?: DiffFetcher } = {}
 ): Promise<void> {
   const file = loadedFiles()[filePath];
   if (!file || !allowsMode(file.classification, mode)) return;
-  const { diffPatch } = await resolveModeFile(file, mode, root);
-  // Only the mode changes: edits made while the patch loaded stay; a closed tab stays closed.
-  const latest = loadedFiles()[filePath];
-  if (!latest) return;
-  loadedFiles.set({ ...loadedFiles(), [filePath]: { ...latest, mode, diffPatch } });
+  const isLatest = (opts.modeTracker ?? defaultModeTracker).begin(filePath);
+  if (mode !== "diff" || file.diffPatch) {
+    loadedFiles.set({ ...loadedFiles(), [filePath]: { ...file, mode } });
+    return;
+  }
+  const resolved = await fetchModeResolved(file, mode, root, opts.fetchDiff, isLatest);
+  if (!resolved) return;
+  applyResolvedMode(loadedFiles, filePath, file.savedText, mode, resolved.diffPatch, isLatest);
+}
+
+export type TabModeChoice = "fetched" | "existing";
+
+/** Merge a freshly loaded tab copy without discarding edits made meanwhile. */
+export function mergeLoadedTab(
+  existing: LoadedFile | undefined,
+  fetched: LoadedFile,
+  modeChoice: TabModeChoice
+): LoadedFile {
+  if (!existing) return fetched;
+  if (!existing.dirty) {
+    return modeChoice === "existing" ? { ...fetched, mode: existing.mode } : fetched;
+  }
+  return {
+    ...existing,
+    mode: modeChoice === "fetched" ? fetched.mode : existing.mode,
+    diffPatch: fetched.diffPatch || existing.diffPatch,
+    gitStatus: fetched.gitStatus,
+  };
+}
+
+function placeLoadedTab(
+  opts: TabOpenerOpts,
+  filePath: string,
+  file: LoadedFile,
+  modeChoice: TabModeChoice
+): void {
+  const current = opts.loadedFiles();
+  const merged = mergeLoadedTab(current[filePath], file, modeChoice);
+  if (current[filePath] !== merged) {
+    opts.loadedFiles.set({ ...current, [filePath]: merged });
+  }
+  if (!opts.openTabs().includes(filePath)) {
+    opts.openTabs.update((tabs) => [...tabs, filePath]);
+  }
+}
+
+async function tryLoadTabFile(
+  opts: TabOpenerOpts,
+  fetchFile: typeof fetchOrReuseLoadedFile,
+  filePath: string,
+  root: string,
+  openInDiff: boolean | undefined,
+  showError: () => boolean
+): Promise<LoadedFile | null> {
+  try {
+    return await fetchFile(
+      opts.loadedFiles(),
+      filePath,
+      root,
+      opts.gitStatusMap(),
+      openInDiff
+    );
+  } catch (err) {
+    if (showError()) {
+      opts.openError.set(describeFailure("open", path.basename(filePath), err));
+    }
+    return null;
+  }
+}
+
+export interface TabOpenerOpts {
+  loadedFiles: Signal<Record<string, LoadedFile>>;
+  openTabs: Signal<string[]>;
+  activeFilePath: Signal<string | null>;
+  selectedPath: Signal<string | null>;
+  openError: Signal<string | null>;
+  workspaceRoot: Accessor<string>;
+  gitStatusMap: Accessor<Record<string, GitStatusCode>>;
+  fetchFile?: typeof fetchOrReuseLoadedFile;
+  reuseSync?: typeof tryReuseLoadedFileSync;
+}
+
+export interface TabOpener {
+  openFileInTab: (filePath: string, openInDiff?: boolean) => Promise<void>;
+  activateLoadedTab: (filePath: string, file: LoadedFile) => void;
+  loadForTab: (
+    filePath: string,
+    root: string,
+    openInDiff?: boolean,
+    showError?: () => boolean
+  ) => Promise<LoadedFile | null>;
+  selectTab: (filePath: string) => void;
+  beginOpen: () => () => "active" | "background" | "stale";
+  resetSession: () => void;
+}
+
+/** Coordinates loading, activating, and switching file tabs without letting stale loads steal focus. */
+export function createTabOpener(opts: TabOpenerOpts): TabOpener {
+  const fetchFile = opts.fetchFile ?? fetchOrReuseLoadedFile;
+  const reuseSync = opts.reuseSync ?? tryReuseLoadedFileSync;
+  const tracker = createTabActivationTracker();
+
+  const loadForTab = (
+    filePath: string,
+    root: string,
+    openInDiff?: boolean,
+    showError: () => boolean = () => true
+  ): Promise<LoadedFile | null> =>
+    tryLoadTabFile(opts, fetchFile, filePath, root, openInDiff, showError);
+
+  const activateLoadedTab = (filePath: string, file: LoadedFile) => {
+    opts.openError.set(null);
+    placeLoadedTab(opts, filePath, file, "fetched");
+    tracker.noteChange();
+    opts.activeFilePath.set(filePath);
+    opts.selectedPath.set(filePath);
+  };
+
+  const openFileInTab = async (filePath: string, openInDiff?: boolean) => {
+    const root = opts.workspaceRoot();
+    const syncHit = reuseSync(opts.loadedFiles(), filePath, root, opts.gitStatusMap(), openInDiff);
+    if (syncHit) {
+      activateLoadedTab(filePath, syncHit);
+      return;
+    }
+    const settle = tracker.begin();
+    const wasOpen = opts.openTabs().includes(filePath);
+    const file = await loadForTab(filePath, root, openInDiff, () => settle() === "active");
+    if (!file) return;
+    const landing = settle();
+    if (landing === "stale") return;
+    if (wasOpen && !opts.openTabs().includes(filePath)) return;
+    if (landing === "active") activateLoadedTab(filePath, file);
+    else placeLoadedTab(opts, filePath, file, "existing");
+  };
+
+  const selectTab = (filePath: string) => {
+    tracker.noteChange();
+    opts.activeFilePath.set(filePath);
+    opts.selectedPath.set(filePath);
+  };
+
+  return {
+    openFileInTab,
+    activateLoadedTab,
+    loadForTab,
+    selectTab,
+    beginOpen: () => tracker.begin(),
+    resetSession: () => tracker.nextSession(),
+  };
 }
 
 /** A clean open tab whose file changed on disk picks up the new bytes; a dirty tab keeps the user's edits. */
@@ -252,51 +455,149 @@ export interface OpenPathState {
   loadedFiles: Signal<Record<string, LoadedFile>>;
 }
 
-/** Move open tabs, their copies, the selection and expanded folders along `renames`. */
-export function migrateOpenPaths(state: OpenPathState, renames: readonly Rename[], root: string): void {
-  if (renames.length === 0) return;
-  const move = (p: string) => migratePath(p, renames);
-  const moveOrNull = (p: string | null) => (p === null ? null : move(p));
+function migrateLoadedEntries(
+  loadedFiles: Record<string, LoadedFile>,
+  renames: readonly Rename[],
+  root: string
+): Record<string, LoadedFile> {
   const files: Record<string, LoadedFile> = {};
-  for (const [p, file] of Object.entries(state.loadedFiles())) {
-    const next = move(p);
-    files[next] = next === p ? file : { ...relocateFile(file, next, root), diskMissing: false };
+  for (const [p, file] of Object.entries(loadedFiles)) {
+    const next = migratePath(p, renames);
+    if (next !== p) {
+      files[next] = { ...relocateFile(file, next, root), diskMissing: false };
+    } else if (!(next in files)) {
+      files[next] = file;
+    }
   }
-  state.loadedFiles.set(files);
-  state.openTabs.set(state.openTabs().map(move));
-  state.activeFilePath.set(moveOrNull(state.activeFilePath()));
-  state.selectedPath.set(moveOrNull(state.selectedPath()));
-  state.expandedIds.set(state.expandedIds().map(move));
+  return files;
+}
+
+/** Move open tabs, their copies, the selection and expanded folders along `renames`. */
+export function migrateOpenPaths(
+  state: OpenPathState,
+  renames: readonly Rename[],
+  root: string,
+  modeTracker?: ModeTracker
+): void {
+  if (renames.length === 0) return;
+  for (const [from, to] of renames) modeTracker?.move(from, to);
+  const move = (p: string) => migratePath(p, renames);
+  const active = state.activeFilePath();
+  const selected = state.selectedPath();
+  state.loadedFiles.set(migrateLoadedEntries(state.loadedFiles(), renames, root));
+  state.openTabs.set([...new Set(state.openTabs().map(move))]);
+  state.activeFilePath.set(active === null ? null : move(active));
+  state.selectedPath.set(selected === null ? null : move(selected));
+  state.expandedIds.set([...new Set(state.expandedIds().map(move))]);
 }
 
 /** A rename seen between two scans of the same folder moves what App keys by path. */
-export function followRenames(state: OpenPathState, before: WorkspaceSnapshot, after: WorkspaceSnapshot): void {
+export function followRenames(
+  state: OpenPathState,
+  before: WorkspaceSnapshot,
+  after: WorkspaceSnapshot,
+  modeTracker?: ModeTracker
+): void {
   if (before.root !== after.root) return;
-  migrateOpenPaths(state, detectRenames(after.root, before.entries, after.entries), after.root);
+  migrateOpenPaths(state, detectRenames(after.root, before.entries, after.entries), after.root, modeTracker);
+}
+
+export interface SaveCopyAsDeps {
+  refresh: () => Promise<void>;
+  pickPath?: (file: LoadedFile) => Promise<string | null>;
+  write?: (file: LoadedFile, text: string, root: string) => Promise<LoadedFile>;
+  modeTracker?: ModeTracker;
+}
+
+async function writeSaveTarget(
+  state: OpenPathState,
+  filePath: string,
+  target: string,
+  file: LoadedFile,
+  root: string,
+  write: (file: LoadedFile, text: string, root: string) => Promise<LoadedFile>
+): Promise<LoadedFile | null> {
+  // Not read from `target`: clear `diskStamp` and `diskMissing` before writing.
+  const draft: LoadedFile = {
+    ...relocateFile(file, target, root),
+    diskStamp: null,
+    diskMissing: false,
+    saveError: null,
+  };
+  try {
+    return await write(draft, file.text, root);
+  } catch (error) {
+    const latest = state.loadedFiles()[filePath];
+    if (latest) {
+      state.loadedFiles.set({
+        ...state.loadedFiles(),
+        [filePath]: { ...latest, saveError: describeFailure("save", target, error) },
+      });
+    }
+    return null;
+  }
+}
+
+async function commitSaveTarget(
+  state: OpenPathState,
+  filePath: string,
+  target: string,
+  saved: LoadedFile,
+  root: string,
+  modeTracker: ModeTracker | undefined
+): Promise<SaveOutcome> {
+  if (!state.loadedFiles()[filePath]) return "skipped";
+  if (target !== filePath) {
+    migrateOpenPaths(state, [[filePath, target]], root, modeTracker);
+  }
+  const latest = state.loadedFiles()[target];
+  if (!latest) return "skipped";
+  const settled = settleSavedCopy(latest, saved);
+  state.loadedFiles.set({ ...state.loadedFiles(), [target]: settled });
+  if (settled.mode === "diff") {
+    await updateFileModeInMap(state.loadedFiles, target, "diff", root, { modeTracker });
+  }
+  return "saved";
+}
+
+async function pickSavableTarget(
+  loadedFiles: Accessor<Record<string, LoadedFile>>,
+  filePath: string,
+  pickPath: (file: LoadedFile) => Promise<string | null>
+): Promise<{ target: string; current: LoadedFile } | null> {
+  const initial = loadedFiles()[filePath];
+  if (!initial || !canSaveFile(initial)) return null;
+  const target = await pickPath(initial);
+  if (!target) return null;
+  const current = loadedFiles()[filePath];
+  return current && canSaveFile(current) ? { target, current } : null;
 }
 
 /**
- * Save As for a tab whose file is gone: the tab moves to the path the user
- * picks (as a rename would) and its whole text is written there.
+ * Save As for a savable copy (typically after the original moved or was deleted):
+ * write to the chosen path first, and migrate tab identity only after the write succeeds.
  */
 export async function saveCopyAs(
   state: OpenPathState,
   filePath: string,
   root: string,
-  save: (filePath: string) => Promise<SaveOutcome>
-): Promise<void> {
-  const file = state.loadedFiles()[filePath];
-  const target = file ? await pickSavePath(file) : null;
-  if (!target) return;
-  migrateOpenPaths(state, [[filePath, target]], root);
-  const moved = state.loadedFiles()[target];
-  if (!moved) return;
-  // Not read from `target`: no stamp to guard, and written even when clean.
-  state.loadedFiles.set({
-    ...state.loadedFiles(),
-    [target]: { ...moved, diskStamp: null, dirty: true, saveError: null },
-  });
-  await save(target);
+  deps: SaveCopyAsDeps
+): Promise<SaveOutcome> {
+  const chosen = await pickSavableTarget(state.loadedFiles, filePath, deps.pickPath ?? pickSavePath);
+  if (!chosen) return "skipped";
+  const saved = await writeSaveTarget(
+    state,
+    filePath,
+    chosen.target,
+    chosen.current,
+    root,
+    deps.write ?? saveFileText
+  );
+  if (!saved) return "failed";
+  const outcome = await commitSaveTarget(state, filePath, chosen.target, saved, root, deps.modeTracker);
+  if (outcome !== "saved") return outcome;
+  await deps.refresh();
+  return "saved";
 }
 
 /**
@@ -333,14 +634,15 @@ export async function saveFileInMap(
   loadedFiles: Signal<Record<string, LoadedFile>>,
   filePath: string,
   root: string,
-  refresh: () => Promise<void>
+  refresh: () => Promise<void>,
+  modeTracker?: ModeTracker
 ): Promise<SaveOutcome> {
   const outcome = await saveInStore(fileStoreOf(loadedFiles), filePath, (file, text) =>
     saveFileText(file, text, root)
   );
   if (outcome !== "saved") return outcome;
   if (loadedFiles()[filePath]?.mode === "diff") {
-    await updateFileModeInMap(loadedFiles, filePath, "diff", root);
+    await updateFileModeInMap(loadedFiles, filePath, "diff", root, { modeTracker });
   }
   await refresh();
   return outcome;
