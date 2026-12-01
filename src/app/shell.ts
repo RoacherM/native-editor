@@ -148,6 +148,9 @@ export function setupApplicationMenu(app: AppShell): void {
           { role: "copy", shortcut: "mod+c" },
           { role: "paste", shortcut: "mod+v" },
           { role: "selectAll", shortcut: "mod+a" },
+          { type: "separator" },
+          { label: "Find…", onSelect: on((a) => a.openFind()) },
+          { label: "Find and Replace…", onSelect: on((a) => a.openReplace()) },
         ],
       },
       {

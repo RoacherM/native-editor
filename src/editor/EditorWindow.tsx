@@ -16,6 +16,7 @@ import { ResizablePanel, ResizablePanelGroup, type CommandItem } from "nsh/base"
 import { currentWindow, isAvailable as desktopAvailable } from "nsh/desktop";
 import { EDITOR_WINDOW_OPTIONS, quitNow } from "../app/shell";
 import type { PreviewMode } from "../classify";
+import type { FindRequest } from "../find";
 import { PreviewPane } from "../PreviewPane";
 import {
   activeTheme,
@@ -126,6 +127,8 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   const pendingReveal = signal<FileLocation | null>(null);
   const commandOpen = signal<boolean>(false);
   const commandMode = signal<"files" | "commands">("files");
+  const findRequest = signal<FindRequest | null>(null);
+  let nextFindSeq = 0;
 
   const pendingUnsaved = signal<PendingUnsavedGuard | null>(null);
   const openError = signal<string | null>(null);
@@ -402,6 +405,14 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
     closeFolder: closeWorkspace,
     commandMode,
     commandOpen,
+    openFind: () => {
+      nextFindSeq += 1;
+      findRequest.set({ mode: "find", seq: nextFindSeq });
+    },
+    openReplace: () => {
+      nextFindSeq += 1;
+      findRequest.set({ mode: "replace", seq: nextFindSeq });
+    },
     openSettings: props.app.openSettings,
     openGallery: props.app.openGallery,
     activeFilePath: () => activeFilePath(),
@@ -588,6 +599,7 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
                     fontFamily={fontFamily}
                     fontSize={fontSize}
                     theme={activeTheme}
+                    findRequest={findRequest}
                     onTextChange={handleTextChange}
                     onSave={handleSave}
                     onModeChange={handleModeChange}

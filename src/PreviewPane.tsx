@@ -7,10 +7,12 @@ import {
   Scroll,
   signal,
   Text,
+  untracked,
   Video,
   View,
   WebView,
   type Accessor,
+  type InputRef,
   type JSX,
   type Signal,
 } from "nsh";
@@ -25,9 +27,22 @@ import {
   type DataTableSort,
   type DiffLayout,
   type EditorRef,
+  type EditorSearch,
+  type EditorSearchResult,
 } from "nsh/base";
 import type { PreviewMode } from "./classify";
-import { Button, GlassPanel, Icon, IconButton, TEXT, TextField, ZoomBar } from "./ui";
+import {
+  canReplaceInFile,
+  DEFAULT_FIND_OPTIONS,
+  describeFindStatus,
+  EMPTY_SEARCH_RESULT,
+  shouldAdvanceBeforeReplace,
+  toEditorSearch,
+  type FindOptions,
+  type FindRequest,
+  type FindStatus,
+} from "./find";
+import { Button, CodeToggle, GlassPanel, Icon, IconButton, TEXT, TextField, ZoomBar } from "./ui";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { MermaidDiagramBlock, MermaidRendererHost } from "./mermaid";
 import {
@@ -53,6 +68,8 @@ export interface PreviewPaneProps {
   /** A place to move the caret to once this file is in the editor. */
   reveal?: Accessor<FileLocation | null>;
   onRevealed?: () => void;
+  /** Opens the Find or Replace bar from the menu bar or command palette. */
+  findRequest?: Accessor<FindRequest | null>;
 }
 
 /** Empty cells first, then numbers, then text: one order however a mixed column starts. */
@@ -81,24 +98,189 @@ export function sortRows(
   return [...rows].sort((a, b) => compareCells(a[colIdx], b[colIdx]) * sign);
 }
 
-/** The editor's find bar while it shows, floating at the editor's top end; Escape closes it. */
-function FindBar(props: { findOpen: Signal<boolean>; findQuery: Signal<string> }): JSX.Element {
-  cleanup(keymap.bind("escape", () => props.findOpen.set(false), { when: "always" }));
+interface FindBarProps {
+  findOpen: Signal<boolean>;
+  findQuery: Signal<string>;
+  replaceText: Signal<string>;
+  findOptions: Signal<FindOptions>;
+  replaceShown: Accessor<boolean>;
+  canReplace: Accessor<boolean>;
+  status: Accessor<FindStatus>;
+  onFindInputRef: (ref: InputRef | null) => void;
+  onReplaceInputRef: (ref: InputRef | null) => void;
+  onStep: (dir: "next" | "prev") => void;
+  onToggleReplace: () => void;
+  onReplaceOne: () => void;
+  onReplaceAll: () => void;
+}
+
+/** The editor's Find & Replace bar, floating at the editor's top end. */
+function FindBar(props: FindBarProps): JSX.Element {
+  const findFieldFocused = signal(false);
+  const toggleOption = (key: keyof FindOptions) =>
+    props.findOptions.update((o) => ({ ...o, [key]: !o[key] }));
+
+  cleanup(() => {
+    props.onFindInputRef(null);
+    props.onReplaceInputRef(null);
+  });
+  cleanup(
+    keymap.bind(
+      {
+        escape: () => props.findOpen.set(false),
+        "mod+g": () => props.onStep("next"),
+        f3: () => props.onStep("next"),
+        "mod+shift+g": () => props.onStep("prev"),
+        "shift+f3": () => props.onStep("prev"),
+        "mod+alt+c": () => toggleOption("caseSensitive"),
+        "mod+alt+w": () => toggleOption("wholeWord"),
+        "mod+alt+r": () => toggleOption("regex"),
+        "mod+alt+enter": () => {
+          if (props.replaceShown()) props.onReplaceAll();
+        },
+      },
+      { when: "always" }
+    )
+  );
+  effect(() => {
+    if (!findFieldFocused()) return;
+    cleanup(keymap.bind("shift+enter", () => props.onStep("prev"), { when: "always", forFocus: true }));
+  });
+  effect(() => {
+    if (!props.replaceShown()) props.onReplaceInputRef(null);
+  });
+
   return (
-    <View class="absolute top-2 end-4 z-10">
-      <GlassPanel class="w-[300px] h-9 ps-2 pe-1 flex-row items-center gap-1.5">
-        <Icon name="search" size={14} tone="muted" />
-        <View class="flex-1">
-          <TextField
-            testID="editor-find-input"
-            label="Find"
-            autoFocus
-            value={props.findQuery()}
-            placeholder="Find"
-            onChange={(value) => props.findQuery.set(value)}
+    <View class="absolute top-2 end-4 z-10 max-w-[92%]">
+      <GlassPanel testID="editor-find-bar" class="w-[464px] max-w-full p-1.5 gap-1.5">
+        <View class="flex-row items-center gap-1">
+          <View class={`transition-transform duration-200 ease-in-out motion-reduce:transition-none ${props.replaceShown() ? "rotate-90" : ""}`}>
+            <IconButton
+              testID="find-toggle-replace"
+              icon="chevron-right"
+              label="Toggle Replace"
+              shortcut="⌥⌘F"
+              size="sm"
+              selected={props.replaceShown()}
+              disabled={!props.canReplace()}
+              onPress={props.onToggleReplace}
+            />
+          </View>
+          <View class="flex-1 min-w-[132px]">
+            <TextField
+              testID="editor-find-input"
+              inputRef={props.onFindInputRef}
+              label="Find"
+              autoFocus
+              value={props.findQuery()}
+              placeholder="Find"
+              invalid={props.status().invalid}
+              onChange={(value) => props.findQuery.set(value)}
+              onSubmit={() => props.onStep("next")}
+              onFocus={() => findFieldFocused.set(true)}
+              onBlur={() => findFieldFocused.set(false)}
+            />
+          </View>
+          <CodeToggle
+            testID="find-case"
+            code="Aa"
+            label="Match Case"
+            shortcut="⌥⌘C"
+            selected={props.findOptions().caseSensitive}
+            onPress={() => toggleOption("caseSensitive")}
+          />
+          <CodeToggle
+            testID="find-word"
+            code="ab"
+            label="Match Whole Word"
+            shortcut="⌥⌘W"
+            selected={props.findOptions().wholeWord}
+            onPress={() => toggleOption("wholeWord")}
+          />
+          <CodeToggle
+            testID="find-regex"
+            code=".*"
+            label="Use Regular Expression"
+            shortcut="⌥⌘R"
+            selected={props.findOptions().regex}
+            onPress={() => toggleOption("regex")}
+          />
+          <If when={props.status().countLabel.length > 0}>
+            <Text
+              testID="find-count"
+              class={`px-1 ${TEXT.caption} tabular-nums shrink-0 ${props.status().invalid ? "text-destructive" : "text-muted-foreground"}`}
+            >
+              {props.status().countLabel}
+            </Text>
+          </If>
+          <IconButton
+            testID="find-prev"
+            icon="chevron-up"
+            label="Previous Match"
+            shortcut="⇧⌘G"
+            size="sm"
+            disabled={!props.status().hasMatches}
+            onPress={() => props.onStep("prev")}
+          />
+          <IconButton
+            testID="find-next"
+            icon="chevron-down"
+            label="Next Match"
+            shortcut="⌘G"
+            size="sm"
+            disabled={!props.status().hasMatches}
+            onPress={() => props.onStep("next")}
+          />
+          <IconButton
+            testID="find-close"
+            icon="close"
+            label="Close Find"
+            shortcut="⎋"
+            size="sm"
+            onPress={() => props.findOpen.set(false)}
           />
         </View>
-        <IconButton testID="find-close" icon="close" label="Close Find" shortcut="⎋" size="sm" onPress={() => props.findOpen.set(false)} />
+        <If when={props.replaceShown()}>
+          <View class="ps-7 flex-row items-center gap-1">
+            <View class="flex-1 min-w-[132px]">
+              <TextField
+                testID="editor-replace-input"
+                inputRef={props.onReplaceInputRef}
+                label="Replace"
+                value={props.replaceText()}
+                placeholder="Replace"
+                onChange={(value) => props.replaceText.set(value)}
+                onSubmit={props.onReplaceOne}
+              />
+            </View>
+            <Button
+              testID="find-replace-one"
+              size="sm"
+              variant="secondary"
+              label="Replace"
+              shortcut="↩"
+              disabled={!props.status().hasMatches}
+              onPress={props.onReplaceOne}
+            />
+            <Button
+              testID="find-replace-all"
+              size="sm"
+              variant="secondary"
+              label="Replace All"
+              shortcut="⌥⌘↩"
+              disabled={!props.status().hasMatches}
+              onPress={props.onReplaceAll}
+            />
+          </View>
+        </If>
+        <If when={props.status().errorMessage}>
+          {(msg) => (
+            <View testID="find-error" class="ps-7 pe-1 flex-row items-center gap-1.5">
+              <Icon name="error" size={12} tone="destructive" />
+              <Text class={`${TEXT.caption} text-destructive flex-1 truncate`}>{msg()}</Text>
+            </View>
+          )}
+        </If>
       </GlassPanel>
     </View>
   );
@@ -215,7 +397,7 @@ function revealInEditor(editor: EditorRef | null, file: LoadedFile, target: File
 
 function EditorBody(props: {
   file: Accessor<LoadedFile>;
-  search: Accessor<{ query: string; caseSensitive: boolean } | undefined>;
+  search: Accessor<EditorSearch | undefined>;
   findShown: Accessor<boolean>;
   fontStyle: Accessor<{ fontFamily?: string; fontSize: number }>;
   theme: Accessor<EditorTheme>;
@@ -224,9 +406,13 @@ function EditorBody(props: {
   reveal?: Accessor<FileLocation | null>;
   onRevealed?: () => void;
   onFocusChange: (focused: boolean) => void;
+  onEditorReady: (ref: EditorRef | null) => void;
+  onSearchChange: (result: EditorSearchResult) => void;
+  onFindWithSelection: (query: string) => void;
 }): JSX.Element {
   const f = props.file;
   let editorRef: EditorRef | null = null;
+  cleanup(() => props.onEditorReady(null));
   const applyReveal = () => {
     if (revealInEditor(editorRef, f(), props.reveal?.())) props.onRevealed?.();
   };
@@ -256,6 +442,7 @@ function EditorBody(props: {
       testID="preview-editor"
       ref={(r) => {
         editorRef = r;
+        props.onEditorReady(r);
         r?.focus();
         applyReveal();
       }}
@@ -272,6 +459,8 @@ function EditorBody(props: {
           props.onCursorChange(last.head.line, last.head.column);
         }
       }}
+      onSearchChange={({ result }) => props.onSearchChange(result)}
+      onFindWithSelection={({ query }) => props.onFindWithSelection(query)}
       search={props.search()}
       decorations={decorations()}
       styles={editorStyles()}
@@ -502,11 +691,14 @@ function PreviewBody(props: {
   file: Accessor<LoadedFile>;
   root: Accessor<string>;
   diffLayout: Signal<DiffLayout>;
-  search: Accessor<{ query: string; caseSensitive: boolean } | undefined>;
+  search: Accessor<EditorSearch | undefined>;
   findShown: Accessor<boolean>;
   theme: Accessor<EditorTheme>;
   paneProps: PreviewPaneProps;
   onEditorFocusChange: (focused: boolean) => void;
+  onEditorReady: (ref: EditorRef | null) => void;
+  onSearchChange: (result: EditorSearchResult) => void;
+  onFindWithSelection: (query: string) => void;
 }): JSX.Element {
   const activeView = computed(() => getActiveView(props.file()));
   const markdownMounted = signal(false);
@@ -611,38 +803,174 @@ function PreviewBody(props: {
           reveal={props.paneProps.reveal}
           onRevealed={props.paneProps.onRevealed}
           onFocusChange={props.onEditorFocusChange}
+          onEditorReady={props.onEditorReady}
+          onSearchChange={props.onSearchChange}
+          onFindWithSelection={props.onFindWithSelection}
         />
       </If>
     </View>
   );
 }
 
-export function PreviewPane(props: PreviewPaneProps): JSX.Element {
-  const findOpen = signal(false);
-  const findQuery = signal("");
-  const editorFocused = signal(false);
-  const diffLayout = signal<DiffLayout>("split");
-  const activeTheme = computed(() => props.theme?.() ?? EDITOR_THEMES[0]);
-  // The find bar is the editor's: it shows only over an editor view.
-  const findShown = computed(() => {
-    const cur = props.file();
-    return findOpen() && !!cur && getActiveView(cur) === "editor";
-  });
+interface FindPaneState {
+  findOpen: Signal<boolean>;
+  replaceOpen: Signal<boolean>;
+  findQuery: Signal<string>;
+  replaceText: Signal<string>;
+  findOptions: Signal<FindOptions>;
+  searchResult: Signal<EditorSearchResult>;
+  canReplace: Accessor<boolean>;
+  findShown: Accessor<boolean>;
+  replaceShown: Accessor<boolean>;
+  searchParam: Accessor<EditorSearch | undefined>;
+  status: Accessor<FindStatus>;
+}
 
+interface FindInputRefs {
+  find: () => InputRef | null;
+  replace: () => InputRef | null;
+}
+
+function isEditorFindShown(open: boolean, file: LoadedFile | undefined): boolean {
+  return open && !!file && getActiveView(file) === "editor";
+}
+
+function computeFindStatus(
+  query: string,
+  search: EditorSearch | undefined,
+  result: EditorSearchResult
+): FindStatus {
+  return describeFindStatus(query, search ? result : EMPTY_SEARCH_RESULT);
+}
+
+function createFindPaneState(file: Accessor<LoadedFile | undefined>): FindPaneState {
+  const findOpen = signal(false);
+  const replaceOpen = signal(false);
+  const findQuery = signal("");
+  const replaceText = signal("");
+  const findOptions = signal<FindOptions>(DEFAULT_FIND_OPTIONS);
+  const searchResult = signal<EditorSearchResult>(EMPTY_SEARCH_RESULT);
+  const canReplace = computed(() => canReplaceInFile(file()));
+  const findShown = computed(() => isEditorFindShown(findOpen(), file()));
+  const replaceShown = computed(() => findShown() && replaceOpen() && canReplace());
+  const searchParam = computed(() => (findShown() ? toEditorSearch(findQuery(), findOptions()) : undefined));
+  const status = computed(() => computeFindStatus(findQuery(), searchParam(), searchResult()));
+  effect(() => {
+    if (!searchParam()) searchResult.set(EMPTY_SEARCH_RESULT);
+  });
+  return {
+    findOpen,
+    replaceOpen,
+    findQuery,
+    replaceText,
+    findOptions,
+    searchResult,
+    canReplace,
+    findShown,
+    replaceShown,
+    searchParam,
+    status,
+  };
+}
+
+function stepEditorMatch(editor: EditorRef | null, find: FindPaneState, dir: "next" | "prev"): void {
+  if (!find.findShown() || !find.status().hasMatches) return;
+  editor?.run(dir === "next" ? "findNext" : "findPrevious");
+}
+
+function toggleReplaceRow(find: FindPaneState, refs: FindInputRefs): void {
+  if (!find.canReplace()) return;
+  const next = !find.replaceOpen();
+  find.replaceOpen.set(next);
+  setTimeout(() => (next ? refs.replace() : refs.find())?.focus(), 0);
+}
+
+function replaceSingleMatch(editor: EditorRef | null, find: FindPaneState): void {
+  if (!find.replaceShown() || !find.status().hasMatches || !editor) return;
+  if (shouldAdvanceBeforeReplace(find.searchResult())) editor.run("findNext");
+  editor.replace(find.replaceText());
+}
+
+function replaceEveryMatch(editor: EditorRef | null, find: FindPaneState): void {
+  if (!find.replaceShown() || !find.status().hasMatches || !editor) return;
+  void editor.replaceAll(find.replaceText());
+}
+
+function applyFindRequest(
+  find: FindPaneState,
+  req: FindRequest,
+  file: Accessor<LoadedFile | undefined>,
+  refs: FindInputRefs
+): void {
+  const cur = untracked(file);
+  if (!cur || getActiveView(cur) !== "editor") return;
+  const showReplace = req.mode === "replace" && untracked(find.canReplace);
+  const alreadyShown = untracked(find.findShown);
+  const focusReplace = showReplace && (alreadyShown || untracked(find.findQuery).length > 0);
+  find.replaceOpen.set(showReplace);
+  find.findOpen.set(true);
+  setTimeout(() => (focusReplace ? refs.replace() : refs.find())?.focus(), 0);
+}
+
+function watchFindRequests(
+  findRequest: Accessor<FindRequest | null> | undefined,
+  find: FindPaneState,
+  file: Accessor<LoadedFile | undefined>,
+  refs: FindInputRefs
+): void {
+  let lastFindSeq = findRequest?.()?.seq ?? 0;
+  effect(() => {
+    const req = findRequest?.();
+    if (!req || req.seq === lastFindSeq) return;
+    lastFindSeq = req.seq;
+    applyFindRequest(find, req, file, refs);
+  });
+}
+
+function handleReplaceShortcut(find: FindPaneState, editorFocused: Accessor<boolean>, refs: FindInputRefs): void {
+  if (!find.findShown()) {
+    if (!editorFocused()) return;
+    find.replaceOpen.set(find.canReplace());
+    find.findOpen.set(true);
+    return;
+  }
+  if (!find.canReplace()) refs.find()?.focus();
+  else toggleReplaceRow(find, refs);
+}
+
+function bindPreviewFindShortcuts(find: FindPaneState, editorFocused: Accessor<boolean>, refs: FindInputRefs): void {
   // ⌘F opens the bar only from the focused editor (not from the terminal or a
   // preview), and closes it wherever it shows.
   cleanup(
-    keymap.bind("mod+f", () => {
-      if (findShown()) findOpen.set(false);
-      else if (editorFocused()) findOpen.set(true);
+    keymap.bind({
+      "mod+f": () => {
+        if (find.findShown()) find.findOpen.set(false);
+        else if (editorFocused()) find.findOpen.set(true);
+      },
+      "mod+alt+f": () => handleReplaceShortcut(find, editorFocused, refs),
     })
   );
+}
 
-  const searchParam = computed(() =>
-    findOpen() && findQuery()
-      ? { query: findQuery(), caseSensitive: false }
-      : undefined
-  );
+function openFindWithSelection(find: FindPaneState, refs: FindInputRefs, query: string): void {
+  if (!query) return;
+  find.findQuery.set(query);
+  find.findOpen.set(true);
+  setTimeout(() => refs.find()?.focus(), 0);
+}
+
+export function PreviewPane(props: PreviewPaneProps): JSX.Element {
+  const find = createFindPaneState(props.file);
+  const editorFocused = signal(false);
+  const diffLayout = signal<DiffLayout>("split");
+  let editorRef: EditorRef | null = null;
+  let findInputRef: InputRef | null = null;
+  let replaceInputRef: InputRef | null = null;
+  const refs: FindInputRefs = { find: () => findInputRef, replace: () => replaceInputRef };
+  const activeTheme = computed(() => props.theme?.() ?? EDITOR_THEMES[0]);
+
+  watchFindRequests(props.findRequest, find, props.file, refs);
+  bindPreviewFindShortcuts(find, editorFocused, refs);
 
   return (
     <View class="flex-1 bg-background">
@@ -650,18 +978,35 @@ export function PreviewPane(props: PreviewPaneProps): JSX.Element {
       <If when={props.file()}>
         {(currentFile) => (
           <View class="flex-1">
-            <If when={findShown()}>
-              <FindBar findOpen={findOpen} findQuery={findQuery} />
+            <If when={find.findShown()}>
+              <FindBar
+                findOpen={find.findOpen}
+                findQuery={find.findQuery}
+                replaceText={find.replaceText}
+                findOptions={find.findOptions}
+                replaceShown={find.replaceShown}
+                canReplace={find.canReplace}
+                status={find.status}
+                onFindInputRef={(ref) => (findInputRef = ref)}
+                onReplaceInputRef={(ref) => (replaceInputRef = ref)}
+                onStep={(dir) => stepEditorMatch(editorRef, find, dir)}
+                onToggleReplace={() => toggleReplaceRow(find, refs)}
+                onReplaceOne={() => replaceSingleMatch(editorRef, find)}
+                onReplaceAll={() => replaceEveryMatch(editorRef, find)}
+              />
             </If>
             <PreviewBody
               file={currentFile}
               root={props.workspaceRoot}
               diffLayout={diffLayout}
-              search={searchParam}
-              findShown={findShown}
+              search={find.searchParam}
+              findShown={find.findShown}
               theme={activeTheme}
               paneProps={props}
               onEditorFocusChange={(focused) => editorFocused.set(focused)}
+              onEditorReady={(ref) => (editorRef = ref)}
+              onSearchChange={(result) => find.searchResult.set(result)}
+              onFindWithSelection={(query) => openFindWithSelection(find, refs, query)}
             />
           </View>
         )}

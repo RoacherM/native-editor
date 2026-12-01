@@ -1,7 +1,7 @@
 // Surfaces and rows (DESIGN.md「界面设计语言（macOS）」): the window's toolbar,
 // grouped settings, list rows, a glass panel for what floats over content, an
 // empty state, fields and a stepper.
-import { Text, View, type Accessor, type JSX } from "nsh";
+import { Text, View, type Accessor, type InputRef, type JSX } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { IconButton, Kbd } from "./button";
 import { Icon, type IconName, type IconTone } from "./icon";
@@ -147,18 +147,28 @@ export function TextField(props: {
   value: string;
   placeholder?: string;
   fontFamily?: string;
+  inputRef?: (ref: InputRef | null) => void;
+  invalid?: boolean;
   onChange: (value: string) => void;
+  onSubmit?: () => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }): JSX.Element {
   return (
     <Input
       testID={props.testID}
+      ref={props.inputRef}
       accessibilityLabel={props.label}
       autoFocus={props.autoFocus}
       value={props.value}
       placeholder={props.placeholder}
+      submitBehavior={props.onSubmit ? "submit" : undefined}
       onChange={({ value }) => props.onChange(value)}
+      onSubmit={props.onSubmit ? () => props.onSubmit?.() : undefined}
+      onFocus={props.onFocus}
+      onBlur={props.onBlur}
       style={props.fontFamily ? { fontFamily: props.fontFamily } : undefined}
-      class={`h-6 px-2 ${TEXT.body} text-foreground placeholder:text-muted-foreground rounded-(--radius-sm) bg-background border border-border focus:ring-2 focus:ring-ring ${TRANSITION.instant}`}
+      class={`h-6 px-2 ${TEXT.body} text-foreground placeholder:text-muted-foreground rounded-(--radius-sm) bg-background border ${props.invalid ? "border-destructive focus:ring-destructive" : "border-border focus:ring-ring"} focus:ring-2 ${TRANSITION.instant}`}
     />
   );
 }

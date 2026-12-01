@@ -63,6 +63,13 @@ import {
   type EditorWindowHandle,
 } from "./src/windows";
 import { saveInStore } from "./src/saving";
+import {
+  canReplaceInFile,
+  describeFindStatus,
+  EMPTY_SEARCH_RESULT,
+  shouldAdvanceBeforeReplace,
+  toEditorSearch,
+} from "./src/find";
 import * as fs from "fs/promises";
 import * as os from "os";
 import { withPreviewCsp } from "./src/PreviewPane";
@@ -3137,5 +3144,264 @@ describe("terminal: xterm WebView, frame protocol & PTY bridge (I-019)", () => {
     expect(app.texts().some((t) => /^-?sh$/.test(t))).toBe(true);
     await app.press(`text:${firstTitle}`);
     await app.waitUntil(() => showsText(app, "USED_SHELL"), { timeout: 3000 });
+  });
+});
+
+describe("in-file find & replace logic (src/find.ts)", () => {
+  test("toEditorSearch returns undefined for empty query and carries flags otherwise", () => {
+    expect(toEditorSearch("", { caseSensitive: false, wholeWord: false, regex: false })).toBeUndefined();
+    expect(toEditorSearch("foo", { caseSensitive: true, wholeWord: true, regex: false })).toEqual({
+      query: "foo",
+      caseSensitive: true,
+      wholeWord: true,
+      regex: false,
+    });
+    expect(toEditorSearch("\\d+", { caseSensitive: false, wholeWord: false, regex: true })).toEqual({
+      query: "\\d+",
+      caseSensitive: false,
+      wholeWord: false,
+      regex: true,
+    });
+  });
+
+  test("describeFindStatus formats empty, missing, active, capped, and invalid regex states", () => {
+    expect(describeFindStatus("", EMPTY_SEARCH_RESULT)).toEqual({
+      countLabel: "",
+      invalid: false,
+      errorMessage: null,
+      hasMatches: false,
+    });
+    expect(describeFindStatus("nope", { count: 0, current: null, error: null })).toEqual({
+      countLabel: "No results",
+      invalid: false,
+      errorMessage: null,
+      hasMatches: false,
+    });
+    expect(describeFindStatus("one", { count: 1, current: null, error: null })).toEqual({
+      countLabel: "1 match",
+      invalid: false,
+      errorMessage: null,
+      hasMatches: true,
+    });
+    expect(describeFindStatus("many", { count: 5, current: null, error: null })).toEqual({
+      countLabel: "5 matches",
+      invalid: false,
+      errorMessage: null,
+      hasMatches: true,
+    });
+    expect(describeFindStatus("many", { count: 5, current: 2, error: null })).toEqual({
+      countLabel: "3 of 5",
+      invalid: false,
+      errorMessage: null,
+      hasMatches: true,
+    });
+    expect(describeFindStatus("a", { count: 10_000, current: 9, error: null }).countLabel).toBe("10 of 10,000+");
+    expect(describeFindStatus("a", { count: 10_000, current: null, error: null }).countLabel).toBe("10,000+ matches");
+    expect(describeFindStatus("([", { count: 0, current: null, error: "unclosed group" })).toEqual({
+      countLabel: "Invalid regex",
+      invalid: true,
+      errorMessage: "unclosed group",
+      hasMatches: false,
+    });
+  });
+
+  test("canReplaceInFile rejects undefined and read-only files", () => {
+    expect(canReplaceInFile(undefined)).toBe(false);
+    const base: LoadedFile = {
+      path: "/tmp/a.ts",
+      relPath: "a.ts",
+      name: "a.ts",
+      size: 10,
+      classification: classifyFile("a.ts"),
+      mode: "source",
+      text: "hello",
+      savedText: "hello",
+      dirty: false,
+      blobUrl: null,
+      quickLookUrl: null,
+      tableData: null,
+      hexDump: "",
+      diffPatch: "",
+      diskStamp: null,
+      diskChanged: false,
+      diskMissing: false,
+      bom: false,
+      readOnly: null,
+      saveError: null,
+    };
+    expect(canReplaceInFile(base)).toBe(true);
+    expect(canReplaceInFile({ ...base, readOnly: "Not UTF-8 — opened read-only" })).toBe(false);
+  });
+
+  test("shouldAdvanceBeforeReplace asks to step only when matches exist without an active selection", () => {
+    expect(shouldAdvanceBeforeReplace({ count: 3, current: null, error: null })).toBe(true);
+    expect(shouldAdvanceBeforeReplace({ count: 3, current: 0, error: null })).toBe(false);
+    expect(shouldAdvanceBeforeReplace({ count: 0, current: null, error: null })).toBe(false);
+    expect(shouldAdvanceBeforeReplace({ count: 2, current: null, error: "bad" })).toBe(false);
+  });
+});
+
+describe("in-file find & replace (⌘F / ⌥⌘F)", () => {
+  const SAMPLE_TS =
+    'const name = "Name";\\nfunction greet(name: string, rename: string) {\\n  return `${name} ${rename}`;\\n}';
+
+  test("find bar supports keyword, case, whole-word, match count, and previous/next navigation", async () => {
+    await withScratch(
+      { "note.txt": "NOTE_V1" },
+      async ({ app }) => {
+        await app.press("text:sample.ts");
+        await app.waitUntil(() => (app.value("id:preview-editor") ?? "").includes("greet("), { timeout: 3000 });
+        await app.keyboard.press("mod+f");
+        await app.waitFor("id:editor-find-input");
+        for (const label of [
+          "Toggle Replace",
+          "Match Case",
+          "Match Whole Word",
+          "Use Regular Expression",
+          "Previous Match",
+          "Next Match",
+          "Close Find",
+        ]) {
+          expect(app.shows(`label:${label}`)).toBe(true);
+        }
+
+        await app.type("id:editor-find-input", "name");
+        await app.waitFor("text:6 matches");
+
+        await app.press("id:find-case");
+        await app.waitFor("text:5 matches");
+
+        await app.press("id:find-word");
+        await app.waitFor("text:3 matches");
+
+        await app.submit("id:editor-find-input");
+        await app.waitFor("text:1 of 3");
+
+        await app.press("id:find-next");
+        await app.waitFor("text:2 of 3");
+
+        await app.keyboard.press("mod+g");
+        await app.waitFor("text:3 of 3");
+
+        await app.keyboard.press("mod+g");
+        await app.waitFor("text:1 of 3");
+
+        await app.press("id:find-prev");
+        await app.waitFor("text:3 of 3");
+
+        await app.keyboard.press("mod+shift+g");
+        await app.waitFor("text:2 of 3");
+
+        // Focusing the Find input and pressing Shift+Enter steps backward.
+        await app.type("id:editor-find-input", "");
+        await app.keyboard.press("shift+enter");
+        await app.waitFor("text:1 of 3");
+
+        // Invalid regex reports an error and disables next/prev buttons.
+        await app.press("id:find-word");
+        await app.press("id:find-case");
+        await app.press("id:find-regex");
+        await app.type("id:editor-find-input", "([");
+        await app.waitFor("id:find-error");
+        expect(app.shows("text:Invalid regex")).toBe(true);
+        expect(app.enabled("id:find-next")).toBe(false);
+        expect(app.enabled("id:find-prev")).toBe(false);
+        await expect(app.press("id:find-next")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+        await expect(app.press("id:find-prev")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+      },
+      (dir) => [`printf '${SAMPLE_TS}\\n' > ${dir}/sample.ts`]
+    );
+  });
+
+  test("find bar supports regex capture replacement and single-undo replace all", async () => {
+    await withScratch(
+      { "note.txt": "NOTE_V1" },
+      async ({ app }) => {
+        await app.press("text:sample.ts");
+        await app.waitUntil(() => (app.value("id:preview-editor") ?? "").includes("greet("), { timeout: 3000 });
+        await app.keyboard.press("mod+alt+f");
+        await app.waitFor("id:editor-find-input");
+        await app.waitFor("id:editor-replace-input");
+
+        await app.press("id:find-regex");
+        await app.type("id:editor-find-input", "\\$\\{(\\w+)\\}");
+        await app.waitFor("text:2 matches");
+
+        await app.type("id:editor-replace-input", "$1");
+        // Pressing Replace directly (without pressing Next first) replaces the first match.
+        await app.press("id:find-replace-one");
+        await app.waitUntil(() => (app.value("id:preview-editor") ?? "").includes("name ${rename}"), { timeout: 2000 });
+
+        // Switch via shortcuts (⌥⌘R / ⌥⌘C / ⌥⌘W) to plain whole-word case-sensitive search for `name` (3 matches), Replace All -> `guest`.
+        await app.keyboard.press("mod+alt+r");
+        await app.keyboard.press("mod+alt+c");
+        await app.keyboard.press("mod+alt+w");
+        await app.clear("id:editor-find-input");
+        await app.type("id:editor-find-input", "name");
+        await app.waitFor("text:3 matches");
+
+        await app.clear("id:editor-replace-input");
+        await app.type("id:editor-replace-input", "guest");
+        await app.press("id:find-replace-all");
+
+        await app.waitUntil(
+          () =>
+            (app.value("id:preview-editor") ?? "") ===
+            'const guest = "Name";\nfunction greet(guest: string, rename: string) {\n  return `guest ${rename}`;\n}\n',
+          { timeout: 2000 }
+        );
+        expect(app.shows("text:No results")).toBe(true);
+
+        // Closing find bar returns focus to editor; one ⌘Z undoes Replace All in one step.
+        await app.press("id:find-close");
+        await app.waitUntil(() => !app.shows("id:editor-find-input"), { timeout: 2000 });
+        await app.keyboard.press("mod+z");
+        await app.waitUntil(
+          () =>
+            (app.value("id:preview-editor") ?? "") ===
+            'const name = "Name";\nfunction greet(name: string, rename: string) {\n  return `name ${rename}`;\n}\n',
+          { timeout: 2000 }
+        );
+
+        // Command palette opens Find & Replace; toggle button and ⌥⌘F collapse/expand replace row; ⌥⌘↩ replaces all.
+        await app.keyboard.press("mod+shift+p");
+        await app.waitFor("id:command-palette");
+        await app.type("id:command-palette", "Find and Replace");
+        await app.keyboard.press("enter");
+        await app.waitFor("id:editor-replace-input");
+        await app.press("id:find-toggle-replace");
+        await app.waitUntil(() => !app.shows("id:editor-replace-input"), { timeout: 2000 });
+        await app.keyboard.press("mod+alt+f");
+        await app.waitFor("id:editor-replace-input");
+        await app.keyboard.press("mod+alt+enter");
+        await app.waitUntil(
+          () =>
+            (app.value("id:preview-editor") ?? "") ===
+            'const guest = "Name";\nfunction greet(guest: string, rename: string) {\n  return `guest ${rename}`;\n}\n',
+          { timeout: 2000 }
+        );
+      },
+      (dir) => [`printf '${SAMPLE_TS}\\n' > ${dir}/sample.ts`]
+    );
+  });
+
+  test("read-only files allow finding but disable replace", async () => {
+    await withScratch(
+      { "note.txt": "NOTE_V1" },
+      async ({ app }) => {
+        await app.press("text:latin1.txt");
+        await app.waitFor("id:read-only-banner");
+        await app.keyboard.press("mod+f");
+        await app.waitFor("id:editor-find-input");
+        await app.type("id:editor-find-input", "caf");
+        await app.waitFor("text:1 match");
+        expect(app.enabled("id:find-toggle-replace")).toBe(false);
+        await expect(app.press("id:find-toggle-replace")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+        await app.keyboard.press("mod+alt+f");
+        await app.waitFor("id:editor-find-input");
+        expect(app.shows("id:editor-replace-input")).toBe(false);
+      },
+      (dir) => [`printf 'caf\\xe9\\n' > ${dir}/latin1.txt`]
+    );
   });
 });

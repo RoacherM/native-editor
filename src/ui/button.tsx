@@ -75,6 +75,7 @@ export interface ButtonProps {
   testID?: string;
   /** Shown after the pointer rests on it: a shortcut, or what the label leaves out. */
   hint?: string;
+  shortcut?: string;
   onPress: () => void;
 }
 
@@ -87,12 +88,46 @@ export function Button(props: ButtonProps): JSX.Element {
       selected={props.selected}
       disabled={props.disabled}
       onPress={props.onPress}
-      tooltip={props.hint ? <Hint label={props.hint} /> : undefined}
+      tooltip={
+        props.hint || props.shortcut ? (
+          <Hint label={props.hint ?? props.label} shortcut={props.shortcut} />
+        ) : undefined
+      }
       class={`${BASE} ${FRAME[props.size ?? "md"]} ${look().frame} ${TRANSITION.instant} ${PRESS.control}`}
     >
       {props.icon ? <Icon name={props.icon} size={14} tone={look().icon} /> : null}
       <Text class={`${TEXT.body} ${look().text} truncate`}>
         {props.label}
+      </Text>
+    </BaseButton>
+  );
+}
+
+export interface CodeToggleProps {
+  code: string;
+  /** Accessible name and tooltip label (e.g. "Match Case"). */
+  label: string;
+  shortcut?: string;
+  selected: boolean;
+  disabled?: boolean;
+  testID?: string;
+  onPress: () => void;
+}
+
+/** A compact monospace toggle (`Aa`, `ab`, `.*`) whose accessible name is `label`. */
+export function CodeToggle(props: CodeToggleProps): JSX.Element {
+  return (
+    <BaseButton
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      selected={props.selected}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      tooltip={<Hint label={props.label} shortcut={props.shortcut} />}
+      class={`${BASE} h-6 min-w-6 px-1.5 rounded-(--radius-sm) bg-transparent hover:bg-hover active:bg-pressed selected:bg-selected-strong ${TRANSITION.instant} ${PRESS.icon}`}
+    >
+      <Text class={`${TEXT.caption} font-mono font-medium ${props.selected ? "text-foreground" : "text-muted-foreground"}`}>
+        {props.code}
       </Text>
     </BaseButton>
   );

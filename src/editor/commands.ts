@@ -23,6 +23,8 @@ export const BUILT_IN_COMMANDS: CommandItem[] = [
   { id: "mode-preview", label: "View: Switch to Preview Mode", keywords: ["preview"] },
   { id: "mode-source", label: "View: Switch to Source Mode", keywords: ["source", "code"] },
   { id: "mode-diff", label: "View: Switch to Diff Mode", keywords: ["diff", "git"] },
+  { id: "editor-find", label: "Edit: Find", shortcut: "mod+f", keywords: ["find", "search", "regex"] },
+  { id: "editor-replace", label: "Edit: Find and Replace", shortcut: "mod+alt+f", keywords: ["find", "replace", "regex"] },
   { id: "ui-gallery", label: "Developer: Show UI Gallery", keywords: ["ui", "components", "design", "gallery"] },
 ];
 
@@ -43,6 +45,8 @@ export const COMMAND_HANDLERS: Record<string, (actions: AppActions) => void> = {
   "mode-preview": (a) => a.setMode("preview"),
   "mode-source": (a) => a.setMode("source"),
   "mode-diff": (a) => a.setMode("diff"),
+  "editor-find": (a) => a.openFind(),
+  "editor-replace": (a) => a.openReplace(),
   "ui-gallery": (a) => a.openGallery(),
 };
 
@@ -55,6 +59,8 @@ export function createAppActions(opts: {
   closeFolder: () => void;
   commandMode: Signal<"files" | "commands">;
   commandOpen: Signal<boolean>;
+  openFind: () => void;
+  openReplace: () => void;
   openSettings: () => void;
   openGallery: () => void;
   activeFilePath: () => string | null;
@@ -85,6 +91,8 @@ export function createAppActions(opts: {
       opts.commandMode.set("commands");
       opts.commandOpen.set(true);
     },
+    openFind: opts.openFind,
+    openReplace: opts.openReplace,
     openFontSettings: opts.openSettings,
     openGallery: opts.openGallery,
     adjustFontSize,

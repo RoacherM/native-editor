@@ -8,6 +8,7 @@ import {
   Banner,
   Button,
   ChoiceCard,
+  CodeToggle,
   EmptyState,
   GlassPanel,
   Icon,
@@ -70,13 +71,16 @@ export function GalleryWindow(): JSX.Element {
               <Button label="Disabled" disabled onPress={noop} />
               <Button variant="primary" label="Disabled" disabled onPress={noop} />
             </Row>
-            <Row label="Icon buttons (ghost, secondary; sm, md, lg; selected, disabled)">
+            <Row label="Icon buttons & code toggles (ghost, secondary; sm, md, lg; selected, disabled)">
               <IconButton icon="sidebar" label="Ghost" onPress={noop} />
               <IconButton icon="terminal" label="Selected" selected onPress={noop} />
               <IconButton icon="settings" label="Secondary" variant="secondary" onPress={noop} />
               <IconButton icon="close" label="Small" size="sm" onPress={noop} />
               <IconButton icon="plus" label="Large" size="lg" onPress={noop} />
               <IconButton icon="copy" label="Disabled" disabled onPress={noop} />
+              <CodeToggle code="Aa" label="Match Case" shortcut="⌥⌘C" selected onPress={noop} />
+              <CodeToggle code="ab" label="Match Whole Word" shortcut="⌥⌘W" selected={false} onPress={noop} />
+              <CodeToggle code=".*" label="Use Regular Expression" shortcut="⌥⌘R" selected={false} disabled onPress={noop} />
               <Kbd keys="⇧⌘P" />
             </Row>
           </View>
@@ -111,6 +115,9 @@ export function GalleryWindow(): JSX.Element {
               </View>
               <View class="w-[180px]">
                 <TextField label="Field" value={text()} placeholder="Placeholder" onChange={(v) => text.set(v)} />
+              </View>
+              <View class="w-[180px]">
+                <TextField label="Invalid field" value="([a-z" invalid onChange={noop} />
               </View>
               <Stepper
                 label="size"

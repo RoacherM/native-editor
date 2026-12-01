@@ -19,6 +19,8 @@ export interface AppActions {
   closeFolder: () => void;
   openQuickOpen: () => void;
   openCommandPalette: () => void;
+  openFind: () => void;
+  openReplace: () => void;
   openFontSettings: () => void;
   openGallery: () => void;
   adjustFontSize: (delta: number) => void;

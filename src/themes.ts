@@ -461,6 +461,12 @@ export function buildEditorThemeStyles(theme: EditorTheme): EditorStyles {
     selection: {
       backgroundColor: theme.ui.selection,
     },
+    searchMatch: {
+      backgroundColor: theme.appearance === "dark" ? "#ffd60a38" : "#ffcc0047",
+    },
+    currentSearchMatch: {
+      backgroundColor: theme.appearance === "dark" ? "#ff9f0a73" : "#ff950080",
+    },
     caret: {
       backgroundColor: theme.ui.accent,
     },
