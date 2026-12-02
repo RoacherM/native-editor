@@ -66,7 +66,13 @@ import {
   type EditorWindowHandle,
 } from "./src/windows";
 import { runGuardedSave, saveInStore } from "./src/saving";
-import { createTabOpener, saveCopyAs, updateFileModeInMap } from "./src/editor/files";
+import {
+  createTabOpener,
+  resolveModeFile,
+  saveCopyAs,
+  updateFileModeInMap,
+  updateFileTextInMap,
+} from "./src/editor/files";
 import {
   canReplaceInFile,
   describeFindStatus,
@@ -3852,5 +3858,249 @@ describe("state crossings: guarded save, missing-file Save As, and superseded as
     await failing;
     expect(openError()).toBeNull();
     expect(activeFilePath()).toBe("/w/b.ts");
+  });
+
+  test("saveCopyAs refuses to overwrite an open tab with unsaved edits, before or during the write", async () => {
+    let refreshes = 0;
+    let writeCalls = 0;
+    const loadedFiles = signal<Record<string, LoadedFile>>({
+      "/w/a.txt": { ...textCopy("/w/a.txt", "from A"), diskMissing: true },
+      "/w/b.txt": { ...textCopy("/w/b.txt", "old B"), text: "unsaved B", dirty: true },
+    });
+    const openTabs = signal<string[]>(["/w/a.txt", "/w/b.txt"]);
+    const activeFilePath = signal<string | null>("/w/a.txt");
+    const selectedPath = signal<string | null>("/w/a.txt");
+    const state = {
+      openTabs,
+      activeFilePath,
+      selectedPath,
+      expandedIds: signal<string[]>([]),
+      loadedFiles,
+    };
+
+    // Subcase A: target /w/b.txt is already dirty before write begins.
+    expect(
+      await saveCopyAs(state, "/w/a.txt", "/w", {
+        refresh: async () => void (refreshes += 1),
+        pickPath: async () => "/w/b.txt",
+        write: async (f, text) => {
+          writeCalls += 1;
+          return { ...f, text, savedText: text, dirty: false };
+        },
+      })
+    ).toBe("failed");
+    expect(writeCalls).toBe(0);
+    expect(loadedFiles()["/w/b.txt"]).toMatchObject({ text: "unsaved B", dirty: true });
+    expect(loadedFiles()["/w/a.txt"]).toMatchObject({ text: "from A", diskMissing: true });
+    expect(loadedFiles()["/w/a.txt"]?.saveError ?? "").toContain("b.txt");
+    expect(activeFilePath()).toBe("/w/a.txt");
+
+    // Subcase B: target /w/b.txt starts clean, then is edited while the write is in flight.
+    loadedFiles.set({
+      "/w/a.txt": { ...textCopy("/w/a.txt", "from A"), diskMissing: true },
+      "/w/b.txt": textCopy("/w/b.txt", "clean B"),
+    });
+    let releaseWrite: () => void = () => undefined;
+    const writePromise = saveCopyAs(state, "/w/a.txt", "/w", {
+      refresh: async () => void (refreshes += 1),
+      pickPath: async () => "/w/b.txt",
+      write: (file, text) =>
+        new Promise<LoadedFile>((resolve) => {
+          writeCalls += 1;
+          releaseWrite = () =>
+            resolve({ ...file, text, savedText: text, dirty: false, diskStamp: "9:9", diskMissing: false });
+        }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    updateFileTextInMap(loadedFiles, "/w/b.txt", "edited B in flight");
+    releaseWrite();
+
+    expect(await writePromise).toBe("failed");
+    expect(writeCalls).toBe(1);
+    expect(refreshes).toBe(1);
+    expect(loadedFiles()["/w/b.txt"]).toMatchObject({
+      text: "edited B in flight",
+      dirty: true,
+      diskChanged: true,
+    });
+    expect(loadedFiles()["/w/a.txt"]).toMatchObject({ text: "from A", diskMissing: true });
+    expect(loadedFiles()["/w/a.txt"]?.saveError ?? "").toContain("b.txt");
+    expect(activeFilePath()).toBe("/w/a.txt");
+  });
+
+  test("opening Diff on an already-open tab keeps an undo back to savedText made while git diff ran", async () => {
+    const initial: LoadedFile = {
+      ...textCopy("/w/note.ts", "base"),
+      text: "old edit",
+      dirty: true,
+    };
+    const loadedFiles = signal<Record<string, LoadedFile>>({ "/w/note.ts": initial });
+    const openTabs = signal<string[]>(["/w/note.ts"]);
+    const activeFilePath = signal<string | null>("/w/note.ts");
+    const selectedPath = signal<string | null>("/w/note.ts");
+    const openError = signal<string | null>(null);
+
+    let resolveDiff: (patch: string) => void = () => undefined;
+    const fetchDiff = () =>
+      new Promise<string>((resolve) => {
+        resolveDiff = resolve;
+      });
+
+    const opener = createTabOpener({
+      loadedFiles,
+      openTabs,
+      activeFilePath,
+      selectedPath,
+      openError,
+      workspaceRoot: () => "/w",
+      gitStatusMap: () => ({ "note.ts": "M" }),
+      reuseSync: () => null,
+      fetchFile: (cur, filePath, root) =>
+        resolveModeFile({ ...cur[filePath], gitStatus: "M" }, "diff", root, fetchDiff),
+    });
+
+    const opening = opener.openFileInTab("/w/note.ts", true);
+    updateFileTextInMap(loadedFiles, "/w/note.ts", "base");
+    expect(loadedFiles()["/w/note.ts"]).toMatchObject({ text: "base", dirty: false });
+
+    const patch = "diff --git a/note.ts b/note.ts\n";
+    resolveDiff(patch);
+    await opening;
+
+    expect(loadedFiles()["/w/note.ts"]).toMatchObject({
+      text: "base",
+      savedText: "base",
+      dirty: false,
+      mode: "diff",
+      diffPatch: patch,
+    });
+  });
+
+  test("closing or saving a dirty Diff tab when post-save git diff fails finishes cleanly without wedging the guard", async () => {
+    let succeedDiff = false;
+    const runProcess = async (cmd: string, args: string[] = []) => {
+      if (cmd !== "git") return { code: 1, stdout: "", stderr: "" };
+      if (args.includes("diff")) {
+        if (succeedDiff) {
+          succeedDiff = false;
+          return {
+            code: 0,
+            stdout: "diff --git a/guide.md b/guide.md\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-# Old\n+# New\n",
+            stderr: "",
+          };
+        }
+        throw new Error("post-save diff failed");
+      }
+      if (args.includes("rev-parse")) return { code: 0, stdout: "main\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1280,
+      height: 800,
+      host: { params: { workspaceRoot: FIXTURE_ROOT } },
+      modules: {
+        process: { run: runProcess, "default.run": runProcess },
+        "fs/promises": { writeFile: async () => undefined },
+      },
+    });
+
+    await app.waitFor("text:guide.md");
+    await app.press("text:guide.md");
+    await app.waitFor("id:tab-bar >> id:mode-source");
+    await app.press("id:tab-bar >> id:mode-source");
+    await app.waitFor("id:preview-editor");
+    await editTab(app, "# Edited 1\n");
+
+    succeedDiff = true;
+    await runCommand(app, "View: Switch to Diff Mode");
+    await app.waitFor("id:preview-diff");
+
+    // Ordinary ⌘S completes the write and reports the post-save git diff failure without rejecting.
+    await app.keyboard.press("mod+s");
+    await app.waitUntil(() => !showsEdited(app), { timeout: 2000 });
+    await app.waitFor("id:open-error-banner", { timeout: 2000 });
+    expect(app.texts().some((t) => t.includes("guide.md") && t.includes("post-save diff failed"))).toBe(true);
+    await app.press("id:open-error-dismiss-btn");
+
+    // Guarded Close -> Save on a Diff tab closes cleanly even when post-save git diff throws, without wedging the guard.
+    await app.press("id:tab-bar >> id:mode-source");
+    await app.waitFor("id:preview-editor");
+    await editTab(app, "# Edited 2\n");
+    succeedDiff = true;
+    await runCommand(app, "View: Switch to Diff Mode");
+    await app.waitFor("id:preview-diff");
+
+    answerAlerts(app, "Save", "Cancel");
+    await app.keyboard.press("mod+w");
+    await app.waitUntil(() => !app.shows("id:tab-select-guide.md"), { timeout: 2000 });
+    expect(app.shows("id:open-error-banner")).toBe(false);
+
+    await app.press("text:main.ts");
+    await app.waitFor("id:preview-editor");
+    await editTab(app, "// guard alive\n");
+    await app.keyboard.press("mod+w");
+    expect(app.dialogs().length).toBe(2);
+  });
+
+  test("a slow Changed diff open superseded by switching to Source keeps Source mode", async () => {
+    const modeTracker = createModeTracker();
+    const guide: LoadedFile = {
+      ...textCopy("/w/guide.md", "# Guide\n"),
+      classification: classifyFile("guide.md"),
+      mode: "preview",
+      diffPatch: "",
+    };
+    const loadedFiles = signal<Record<string, LoadedFile>>({ "/w/guide.md": guide });
+    const openTabs = signal<string[]>(["/w/guide.md"]);
+    const activeFilePath = signal<string | null>("/w/guide.md");
+    const selectedPath = signal<string | null>("/w/guide.md");
+    const openError = signal<string | null>(null);
+    let resolveFetch: (file: LoadedFile) => void = () => undefined;
+
+    const opener = createTabOpener({
+      loadedFiles,
+      openTabs,
+      activeFilePath,
+      selectedPath,
+      openError,
+      workspaceRoot: () => "/w",
+      gitStatusMap: () => ({ "guide.md": "M" }),
+      modeTracker,
+      reuseSync: (_cur, _p, _r, _g, openInDiff) =>
+        openInDiff ? null : { ...guide, mode: "preview" },
+      fetchFile: () =>
+        new Promise<LoadedFile>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+
+    const slowChanged = opener.openFileInTab("/w/guide.md", true);
+    await updateFileModeInMap(loadedFiles, "/w/guide.md", "source", "/w", { modeTracker });
+    expect(loadedFiles()["/w/guide.md"]?.mode).toBe("source");
+
+    resolveFetch({ ...guide, mode: "diff", diffPatch: "PATCH_FROM_CHANGED" });
+    await slowChanged;
+
+    expect(loadedFiles()["/w/guide.md"]?.mode).toBe("source");
+    expect(loadedFiles()["/w/guide.md"]?.diffPatch).toBe("PATCH_FROM_CHANGED");
+
+    // Reverse direction: a slow toolbar Diff switch superseded by opening from All keeps preview mode.
+    loadedFiles.set({ "/w/guide.md": { ...guide, mode: "source", diffPatch: "" } });
+    let resolveToolbarDiff: (patch: string) => void = () => undefined;
+    const pendingDiff = updateFileModeInMap(loadedFiles, "/w/guide.md", "diff", "/w", {
+      modeTracker,
+      fetchDiff: () =>
+        new Promise<string>((resolve) => {
+          resolveToolbarDiff = resolve;
+        }),
+    });
+    await opener.openFileInTab("/w/guide.md", false);
+    expect(loadedFiles()["/w/guide.md"]?.mode).toBe("preview");
+    resolveToolbarDiff("LATE_TOOLBAR_PATCH");
+    await pendingDiff;
+    expect(loadedFiles()["/w/guide.md"]?.mode).toBe("preview");
+    expect(loadedFiles()["/w/guide.md"]?.diffPatch).toBe("LATE_TOOLBAR_PATCH");
   });
 });

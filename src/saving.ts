@@ -68,13 +68,20 @@ export interface GuardedSaveSpec {
   isDirty: (filePath: string) => boolean;
   remainingDirty?: () => readonly string[];
   onProceed: () => void;
-  onBlock: (filePath: string) => void;
+  onBlock: (filePath: string, unexpectedError?: unknown) => void;
 }
 
 /** Run the Save branch of a guarded close/switch/quit prompt; stop when a save fails or edits remain. */
 export async function runGuardedSave(spec: GuardedSaveSpec): Promise<void> {
   for (const p of spec.dirtyPaths) {
-    if ((await spec.save(p)) === "failed" || spec.isDirty(p)) {
+    let outcome: SaveOutcome;
+    try {
+      outcome = await spec.save(p);
+    } catch (error) {
+      spec.onBlock(p, error);
+      return;
+    }
+    if (outcome === "failed" || spec.isDirty(p)) {
       spec.onBlock(p);
       return;
     }

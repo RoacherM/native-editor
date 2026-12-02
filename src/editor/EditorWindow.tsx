@@ -276,6 +276,11 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
     for (const ref of refs) await openExternalFile(ref);
   };
 
+  const reportDiffErrorIfOpen = (filePath: string, error: unknown) => {
+    if (!openTabs().includes(filePath) || activeFilePath() !== filePath) return;
+    openError.set(describeFailure("open", path.basename(filePath), error));
+  };
+
   const tabOpener = createTabOpener({
     loadedFiles,
     openTabs,
@@ -284,27 +289,42 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
     openError,
     workspaceRoot,
     gitStatusMap: () => snapshot().gitStatusMap,
+    modeTracker,
   });
 
   /** A save that fails or leaves unsaved edits stops the action and shows that tab. */
-  const handleSaveAndProceed = (guard: PendingUnsavedGuard) =>
-    runGuardedSave({
+  const handleSaveAndProceed = (guard: PendingUnsavedGuard) => {
+    const diffErrors: Array<[string, unknown]> = [];
+    return runGuardedSave({
       dirtyPaths: guard.dirtyPaths,
-      save: handleSave,
+      save: (p) =>
+        saveFileInMap(loadedFiles, p, workspaceRoot(), refresh, {
+          modeTracker,
+          onDiffError: (errPath, err) => diffErrors.push([errPath, err]),
+        }),
       isDirty: (p) => !!loadedFiles()[p]?.dirty,
       remainingDirty: () =>
         guard.action === "close-tab" ? guard.dirtyPaths.filter((p) => !!loadedFiles()[p]?.dirty) : getDirtyTabPaths(),
       onProceed: () => {
         pendingUnsaved.set(null);
         guard.onProceed();
+        for (const [errPath, err] of diffErrors) reportDiffErrorIfOpen(errPath, err);
       },
-      onBlock: (p) => {
+      onBlock: (p, unexpectedError) => {
+        if (unexpectedError !== undefined) {
+          const latest = loadedFiles()[p];
+          if (latest) {
+            fileStoreOf(loadedFiles).set(p, { ...latest, saveError: describeFailure("save", p, unexpectedError) });
+          }
+        }
         pendingUnsaved.set(null);
         guard.onCancel?.();
         activeFilePath.set(p);
         selectedPath.set(p);
+        for (const [errPath, err] of diffErrors) reportDiffErrorIfOpen(errPath, err);
       },
     });
+  };
 
   let appInitialized = false;
   effect(() => {
@@ -356,7 +376,10 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
   };
 
   const handleSave = (filePath: string) =>
-    saveFileInMap(loadedFiles, filePath, workspaceRoot(), refresh, modeTracker);
+    saveFileInMap(loadedFiles, filePath, workspaceRoot(), refresh, {
+      modeTracker,
+      onDiffError: reportDiffErrorIfOpen,
+    });
   const handleTextChange = (filePath: string, newText: string) =>
     updateFileTextInMap(loadedFiles, filePath, newText);
   const handleModeChange = async (filePath: string, mode: PreviewMode) => {
@@ -562,7 +585,13 @@ export function EditorWindow(props: { launch: WindowLaunch; app: AppShell }): JS
                 <ErrorNotice id="open-error" message={openError} onDismiss={() => openError.set(null)} />
                 <FileNoticeBanner
                   file={activeFile}
-                  onSaveAs={(p) => void saveCopyAs(openPaths, p, workspaceRoot(), { refresh, modeTracker })}
+                  onSaveAs={(p) =>
+                    void saveCopyAs(openPaths, p, workspaceRoot(), {
+                      refresh,
+                      modeTracker,
+                      onDiffError: reportDiffErrorIfOpen,
+                    })
+                  }
                   onClose={closeTab}
                   onDismissSaveError={() => {
                     const cur = activeFile();
